@@ -5,7 +5,7 @@ Formats Rust and TOML. Drives `rustfmt` without writing `rustfmt.toml` or changi
 ## Quick start
 
 ```bash
-cargo install --locked --git https://github.com/vibe-technologies-llc/rust-formatter
+cargo install --locked --git https://github.com/vibe-technologies-llc/rust-formatter rust-formatter
 rust-formatter            # format the workspace or directory you are in
 rust-formatter --check    # print a diff and exit 1 if anything is unformatted
 ```
@@ -68,7 +68,7 @@ CI job is simply told the command.
 ### Building & Installing
 
 ```bash
-cargo install --locked --git https://github.com/vibe-technologies-llc/rust-formatter
+cargo install --locked --git https://github.com/vibe-technologies-llc/rust-formatter rust-formatter
 ```
 
 It is not published on crates.io. From a clone, `cargo install --locked --path .`
