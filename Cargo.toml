@@ -32,9 +32,9 @@ missing_errors_doc = "allow"
 struct_excessive_bools = "allow"
 
 [dependencies]
-ahash = "0.8.15"
-anstream = "1.0.0"
-anstyle = "1.0.14"
+ahash = "0.8.16"
+anstream = "1.0.1"
+anstyle = "1.0.15"
 clap = { version = "4.6.10", features = ["derive", "wrap_help"] }
 globset = "0.4.22"
 ignore = "0.4.35"
@@ -47,7 +47,7 @@ unicode-width = "0.2.3"
 xxhash-rust = { version = "0.8.21", default-features = false, features = ["xxh3"] }
 tempfile = "3.27.0"
 semver = "1.0.28"
-ureq = { version = "3.5.2", features = ["json", "platform-verifier", "socks-proxy"] }
+ureq = { version = "3.6.0", features = ["json", "platform-verifier", "socks-proxy"] }
 clap_complete = "4.6.12"
 clap_mangen = "0.3.4"
 notify-debouncer-full = "0.8.0"
