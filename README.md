@@ -83,6 +83,18 @@ cargo rust-formatter --check
 cargo rust-formatter src/lib.rs
 ```
 
+On Arch Linux, `packaging/arch/PKGBUILD` builds a `rust-formatter-git` package
+from `master` with both binaries, the bash, fish and zsh completions and the man
+pages. It adds `-C target-cpu=native` to the `RUSTFLAGS` that `makepkg` exports,
+so the binary is tuned to the machine that builds it. It builds with whichever
+`cargo` is on `PATH` and leaves rustfmt optional, so a toolchain installed by
+`rustup.sh` into `~/.cargo/bin` serves both and `makepkg -si` never pulls in
+the `rust` package beside it:
+
+```bash
+cd packaging/arch && makepkg -si
+```
+
 ### Completions and the man page
 
 Both are generated on demand rather than committed, so they always describe the

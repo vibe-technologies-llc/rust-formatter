@@ -1,0 +1,64 @@
+pkgname=rust-formatter-git
+_name=rust-formatter
+pkgver=0.1.0.r0.g0000000
+pkgrel=1
+pkgdesc='Format Rust and TOML without rustfmt.toml or toolchain changes'
+arch=(x86_64 aarch64)
+url='https://github.com/vibe-technologies-llc/rust-formatter'
+license=(AGPL-3.0-only)
+depends=(gcc-libs glibc)
+makedepends=(git)
+optdepends=(
+  'rustfmt: formatting Rust, from rustup, rust or a toolchain installed by rustup.sh'
+  'rustup: the nightly rustfmt that --range needs, and --install-toolchain'
+  'git: --staged, --since and the pre-commit hook'
+)
+provides=("$_name")
+conflicts=("$_name")
+source=("$_name::git+$url.git")
+sha256sums=(SKIP)
+
+pkgver() {
+  cd "$_name"
+  local version
+  version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+  printf '%s.r%s.g%s' "$version" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+prepare() {
+  cd "$_name"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc --print host-tuple)"
+}
+
+build() {
+  cd "$_name"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-cpu=native"
+  cargo build --frozen --release --package "$_name" --bins
+
+  mkdir -p target/completions target/man
+  for shell in bash fish zsh; do
+    "target/release/$_name" completions "$shell" > "target/completions/$shell"
+  done
+  "target/release/$_name" man --out-dir target/man
+}
+
+check() {
+  cd "$_name"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-cpu=native"
+  cargo test --frozen --release --package "$_name"
+}
+
+package() {
+  cd "$_name"
+  install -Dm755 "target/release/$_name" "target/release/cargo-$_name" -t "$pkgdir/usr/bin"
+  install -Dm644 target/completions/bash "$pkgdir/usr/share/bash-completion/completions/$_name"
+  install -Dm644 target/completions/fish "$pkgdir/usr/share/fish/vendor_completions.d/$_name.fish"
+  install -Dm644 target/completions/zsh "$pkgdir/usr/share/zsh/site-functions/_$_name"
+  install -Dm644 target/man/*.1 -t "$pkgdir/usr/share/man/man1"
+  install -Dm644 README.md docs/configuration.md docs/toml-style.md docs/editors.md docs/versions.md -t "$pkgdir/usr/share/doc/$_name"
+}
