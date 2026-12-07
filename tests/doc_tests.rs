@@ -239,6 +239,17 @@ fn check_fixed_point_parts(body: &str, flags: &str) -> Result<(), String> {
 /// - `rf:skip <reason>` -- a layout no formatter run can produce, such as the
 ///   two-column before/after tables
 #[test]
+fn the_roadmap_is_kept() {
+    let roadmap = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/ROADMAP.md");
+
+    assert!(
+        roadmap.is_file(),
+        "docs/ROADMAP.md is permanent: it stays, saying there is no open work, when every list it \
+         indexes is empty"
+    );
+}
+
+#[test]
 fn every_toml_example_is_annotated() {
     let mut missing = Vec::new();
 
