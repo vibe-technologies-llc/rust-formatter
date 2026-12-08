@@ -214,10 +214,10 @@ fn single_file_target(path: PathBuf) -> Option<TargetKind> {
     (is_rust_path(&path) || is_toml_path(&path)).then_some(TargetKind::SingleFile(path))
 }
 
-/// How far an ancestor walk may travel before it leaves the project.
 pub(crate) struct Boundary {
     home: Option<PathBuf>,
     stop_at_git: bool,
+    owner: Option<u32>,
 }
 
 impl Boundary {
@@ -225,6 +225,7 @@ impl Boundary {
         Self {
             home: cargo_config::canonical_home_dir(&cargo_config::process_env),
             stop_at_git: true,
+            owner: None,
         }
     }
 
@@ -232,6 +233,7 @@ impl Boundary {
         Self {
             home: cargo_config::canonical_home_dir(&cargo_config::process_env),
             stop_at_git: false,
+            owner: None,
         }
     }
 
@@ -240,7 +242,14 @@ impl Boundary {
         Self {
             home: home.map(cargo_config::canonical_or_raw),
             stop_at_git,
+            owner: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn owned_by(mut self, owner: u32) -> Self {
+        self.owner = Some(owner);
+        self
     }
 }
 
@@ -323,9 +332,33 @@ pub(crate) fn find_cargo_manifest_within(
         start_path
     };
 
+    let in_repository = !boundary.stop_at_git
+        || bounded_ancestors(start, boundary).any(|dir| dir.join(".git").exists());
+    let required_owner = if in_repository {
+        None
+    } else {
+        boundary.owner.or_else(|| owner_of(start))
+    };
+
     bounded_ancestors(start, boundary)
         .map(|dir| dir.join("Cargo.toml"))
-        .find(|manifest| manifest.is_file())
+        .find(|manifest| {
+            manifest.is_file()
+                && (manifest.parent() == Some(start)
+                    || required_owner.is_none_or(|owner| owner_of(manifest) == Some(owner)))
+        })
+}
+
+#[cfg(unix)]
+fn owner_of(path: &Path) -> Option<u32> {
+    let metadata = fs::metadata(path).ok()?;
+
+    Some(std::os::unix::fs::MetadataExt::uid(&metadata))
+}
+
+#[cfg(not(unix))]
+fn owner_of(_path: &Path) -> Option<u32> {
+    None
 }
 
 /// Collect all `.rs` files recursively in `dir`, respecting `.gitignore` and skipping hidden/.git/build dirs.
@@ -1434,6 +1467,77 @@ mod tests {
         assert_eq!(
             find_cargo_manifest_within(&real_home, &bounded),
             Some(real_home.join("Cargo.toml"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_manifest_owned_by_another_user_above_a_plain_directory_is_ignored() {
+        let temp = tempdir().unwrap();
+        let scratch = temp.path().join("scratch");
+
+        fs::create_dir_all(&scratch).unwrap();
+        fs::write(
+            temp.path().join("Cargo.toml"),
+            "[package]\nname = \"stray\"\n",
+        )
+        .unwrap();
+
+        let own = owner_of(&scratch).unwrap();
+        let foreign = Boundary::with_home(None, true).owned_by(own.wrapping_add(1));
+        let same = Boundary::with_home(None, true).owned_by(own);
+
+        assert_eq!(find_cargo_manifest_within(&scratch, &foreign), None);
+        assert_eq!(
+            find_cargo_manifest_within(&scratch, &same),
+            Some(temp.path().join("Cargo.toml"))
+        );
+        assert_eq!(
+            find_cargo_manifest_within(&scratch, &Boundary::with_home(None, true)),
+            Some(temp.path().join("Cargo.toml"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_foreign_manifest_inside_a_repository_is_still_found() {
+        let temp = tempdir().unwrap();
+        let inner = temp.path().join("src");
+
+        fs::create_dir_all(&inner).unwrap();
+        fs::create_dir_all(temp.path().join(".git")).unwrap();
+        fs::write(
+            temp.path().join("Cargo.toml"),
+            "[package]\nname = \"repo\"\n",
+        )
+        .unwrap();
+
+        let own = owner_of(&inner).unwrap();
+        let foreign = Boundary::with_home(None, true).owned_by(own.wrapping_add(1));
+
+        assert_eq!(
+            find_cargo_manifest_within(&inner, &foreign),
+            Some(temp.path().join("Cargo.toml"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_manifest_in_the_start_directory_is_found_whoever_owns_it() {
+        let temp = tempdir().unwrap();
+
+        fs::write(
+            temp.path().join("Cargo.toml"),
+            "[package]\nname = \"here\"\n",
+        )
+        .unwrap();
+
+        let own = owner_of(temp.path()).unwrap();
+        let foreign = Boundary::with_home(None, true).owned_by(own.wrapping_add(1));
+
+        assert_eq!(
+            find_cargo_manifest_within(temp.path(), &foreign),
+            Some(temp.path().join("Cargo.toml"))
         );
     }
 

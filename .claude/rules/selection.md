@@ -30,7 +30,10 @@ paths:
 - The search for an owning `Cargo.toml` stops at the enclosing git repository and never reaches
   `$HOME` (`detector::Boundary`, `MAX_ANCESTOR_DEPTH`). `Boundary` canonicalises `$HOME` once
   (the raw value when that fails), because the walked ancestors are canonical; `with_home` is how a
-  test injects one, since `set_var` is unsafe in edition 2024.
+  test injects one, since `set_var` is unsafe in edition 2024. Without a `.git` anywhere in that
+  walk, a manifest above the start directory is adopted only when it is owned by the start
+  directory's user (Unix; `Boundary::owned_by` is the test seam), so another user's
+  `/tmp/Cargo.toml` never becomes the project of `/tmp/scratch`.
 - `--files-from`, `--staged` and `--since` prune listed paths as the walk does, through
   `detector::ListScope`, which asks the walk's own `DirGate` of every directory between a base and
   the file, plus the walk's `--ignore-path` matchers (rooted at the working directory, overrides

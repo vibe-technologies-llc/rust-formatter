@@ -196,7 +196,13 @@ fn sweep(options: &Options, corpus: &Path, work: &Path, worktree: &Path) -> Resu
         Command::new("git")
             .arg("-C")
             .arg(cargo::repo_root())
-            .args(["worktree", "add", "--detach"])
+            .args(["worktree", "prune"]),
+    )?;
+    cargo::succeed(
+        Command::new("git")
+            .arg("-C")
+            .arg(cargo::repo_root())
+            .args(["worktree", "add", "--detach", "--"])
             .arg(worktree)
             .arg(&options.reference)
             .stdout(Stdio::null()),
@@ -535,20 +541,48 @@ fn format_each(binary: &Path, root: &Path) -> Result<()> {
 }
 
 fn remove_worktree(worktree: &Path) {
-    let removal = Command::new("git")
+    let removal = git_worktree(["remove", "--force"], Some(worktree));
+
+    match removal {
+        Ok(status) if status.success() => {}
+        Ok(status) => {
+            eprintln!(
+                "could not remove the worktree at {}: git {status}",
+                worktree.display()
+            );
+            prune_worktrees();
+        }
+        Err(err) => {
+            eprintln!(
+                "could not remove the worktree at {}: {err}",
+                worktree.display()
+            );
+        }
+    }
+}
+
+fn prune_worktrees() {
+    if let Err(err) = git_worktree(["prune"], None) {
+        eprintln!("could not prune stale worktrees: {err}");
+    }
+}
+
+fn git_worktree<const N: usize>(
+    args: [&str; N],
+    worktree: Option<&Path>,
+) -> std::io::Result<std::process::ExitStatus> {
+    let mut command = Command::new("git");
+
+    command
         .arg("-C")
         .arg(cargo::repo_root())
-        .args(["worktree", "remove", "--force"])
-        .arg(worktree)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    if let Err(err) = removal {
-        eprintln!(
-            "could not remove the worktree at {}: {err}",
-            worktree.display()
-        );
+        .arg("worktree")
+        .args(args);
+    if let Some(worktree) = worktree {
+        command.arg("--").arg(worktree);
     }
+
+    command.stdout(Stdio::null()).stderr(Stdio::null()).status()
 }
 
 fn on_path(program: &str) -> bool {

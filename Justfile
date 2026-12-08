@@ -73,4 +73,4 @@ bench:
 
 clean:
     cargo clean
-    rm -rf {{corpus_tmp}} corpus-failures fuzz/target fuzz/artifacts
+    rm -rf {{quote(corpus_tmp)}} corpus-failures fuzz/target fuzz/artifacts

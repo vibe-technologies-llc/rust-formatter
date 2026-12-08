@@ -9,6 +9,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io,
     num::NonZeroUsize,
+    panic,
     path::{Path, PathBuf},
     process,
 };
@@ -21,7 +22,7 @@ use crate::{
     PackageOrder, ReportMode, RustStyle, RustfmtConfig, SelectionOptions, Spacing, Streams,
     TomlVersion, TrailingComma, UpgradePolicy,
     error::{Error, Usage},
-    hook,
+    hook, pool,
     settings::{self, ConfigValue, Provenance, Resolved, Settings, SettingsCli, Source, Toggle},
 };
 
@@ -1850,7 +1851,7 @@ fn fail(message: impl std::fmt::Display) -> ! {
 
 /// The `rust-formatter` binary.
 pub fn main() -> ! {
-    dispatch(std::env::args_os(), "rust-formatter")
+    guarded(|| dispatch(std::env::args_os(), "rust-formatter"))
 }
 
 /// The `cargo rust-formatter` binary. Cargo invokes a `cargo-<name>` executable
@@ -1863,7 +1864,22 @@ pub fn cargo_main() -> ! {
     if args.get(1).is_some_and(|first| first == "rust-formatter") {
         args.remove(1);
     }
-    dispatch(args, "cargo rust-formatter")
+    guarded(|| dispatch(args, "cargo rust-formatter"))
+}
+
+fn quiet_panics() {
+    if std::env::var_os("RUST_BACKTRACE").is_none() {
+        panic::set_hook(Box::new(|_| {}));
+    }
+}
+
+fn guarded(body: impl FnOnce()) -> ! {
+    quiet_panics();
+
+    match pool::catch(body) {
+        Ok(()) => process::exit(0),
+        Err(payload) => fail(Error::thread_panicked(&*payload)),
+    }
 }
 
 fn dispatch(args: impl IntoIterator<Item = std::ffi::OsString>, bin_name: &'static str) -> ! {
@@ -2528,5 +2544,50 @@ mod tests {
             accepted(&["--color", choice]);
             accepted(&["--color", choice, "--check", "."]);
         }
+    }
+
+    const PANIC_CHILD: &str = "RUST_FORMATTER_TEST_PANIC_CHILD";
+
+    fn panic_child_stderr(install_hook: bool) -> String {
+        let output = process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "cli::tests::the_panic_child",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(PANIC_CHILD, if install_hook { "quiet" } else { "default" })
+            .env_remove("RUST_BACKTRACE")
+            .output()
+            .unwrap();
+
+        assert!(output.status.success());
+
+        String::from_utf8(output.stderr).unwrap()
+    }
+
+    #[test]
+    fn the_panic_child() {
+        let Some(mode) = std::env::var_os(PANIC_CHILD) else {
+            return;
+        };
+
+        if mode == "quiet" {
+            quiet_panics();
+        }
+
+        let caught = pool::catch(|| panic!("boom"));
+
+        assert!(caught.is_err());
+    }
+
+    #[test]
+    fn a_caught_panic_prints_nothing_once_the_hook_is_installed() {
+        assert_eq!(panic_child_stderr(true), "");
+    }
+
+    #[test]
+    fn a_caught_panic_prints_the_default_message_without_the_hook() {
+        assert!(panic_child_stderr(false).contains("panicked at"));
     }
 }
