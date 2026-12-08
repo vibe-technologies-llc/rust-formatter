@@ -3,28 +3,6 @@
 Wrong output, lost content, crashes and unsafe behaviour in code that ships. Found by the audit of
 2026-12-07 at `dd65393` unless stated otherwise. See [ROADMAP.md](ROADMAP.md) for the entry format.
 
-## Writing files
-
-- [architect] **A save made during the run is silently overwritten** (medium)
-  - Where: `src/runner.rs:2903-2991` (`write_chunk`), `src/runner.rs:4089-4113` (`atomic_write`).
-  - What goes wrong: a chunk reads up to 500 files, then runs rustfmt and the extra passes, then
-    renames over each path. If an editor or a `--watch` peer saves the file in between, the older
-    formatted text replaces the newer save with no error.
-  - Fix: before persisting, re-read the destination and compare with the bytes the result came from.
-    On a difference, skip the write and report the file as changed during the run. Apply the same
-    check to TOML.
-  - Done when: a test injects a write between read and rename (a rustfmt shim that edits the file
-    before printing) and asserts the concurrent edit survives and is reported.
-
-- [builder] **`atomic_write` replaces the inode** (low)
-  - Where: `src/runner.rs:4089-4113`.
-  - What goes wrong: hard links are split (the other name keeps the old bytes); ownership and ACLs
-    become the formatter user's; a read-only (`a-w`) file is rewritten because only the directory's
-    permission matters; a failed `set_permissions` is ignored and leaves mode 0600.
-  - Fix: refuse or warn on read-only files, surface the `set_permissions` error, and either write
-    hard-linked files in place or document the replace-the-inode behaviour.
-  - Done when: tests pin the policy for a hard-linked file and a 0o444 file.
-
 ## TOML output
 
 - [architect] **A toml_edit regroup moves lines out of `# fmt: off` regions** (medium)
