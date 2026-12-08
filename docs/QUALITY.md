@@ -42,6 +42,16 @@ audit of 2026-12-07 at `dd65393`. See [ROADMAP.md](ROADMAP.md) for the entry for
   - Fix: one variant per failure with typed fields and its own diagnostic code.
   - Done when: `Error::Config` is gone and each former site has a named variant.
 
+## Duplication
+
+- [builder] **Comment detection is written twice** (low)
+  - Where: `src/toml_sort.rs` (`inline_table_has_comment`, `value_has_comment`, `key_has_comment`,
+    `decor_has_comment`) and the private equivalents in `src/toml_fmt.rs`.
+  - What goes wrong: the sorter and the layout pass decide "this body holds a comment" with separate
+    copies, so a fix to one (a new decor slot, a nested container) can miss the other.
+  - Fix: move one implementation into a shared module (`toml_scan` fits) and call it from both.
+  - Done when: one set of functions remains and both passes' comment tests still pass.
+
 ## Dev tooling
 
 - [builder] **`just clean` and `xtask corpus` handle paths and refs loosely** (low)

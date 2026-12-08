@@ -107,15 +107,6 @@ Wrong output, lost content, crashes and unsafe behaviour in code that ships. Fou
   - Fix: in the collapse branch, reserve the width of the merged suffix before recursing.
   - Done when: that input is a fixed point under the default style.
 
-- [builder] **Sorting an inline table moves each comment onto the wrong key** (medium)
-  - Where: `src/toml_sort.rs:342-370` (`reorder_inline`), called from `:136-143`. Compare the guard
-    in `sort_array` at `:375`.
-  - What goes wrong (reproduced): with `--sort-dep-fields` (or `--sort-deps`, `--sort-keys`), a
-    multi-line `dep = { features = [..], # about features / version = "1", # about version / .. }`
-    comes out with `# about features` on the `{` line and `# about version` on the `features` line.
-  - Fix: skip `reorder_inline` when the body holds a comment, as arrays do.
-  - Done when: a test sorts a commented multi-line inline table and every comment stays on its key.
-
 - [architect] **Sorting moves detached header and group-heading comments** (medium)
   - Where: `src/toml_sort.rs:229-274` (`reorder`), `:396-438` (`sort_target_array`), `:542`
     (`leading_blanks` lifts only leading newlines).
@@ -126,24 +117,6 @@ Wrong output, lost content, crashes and unsafe behaviour in code that ships. Fou
     stays at the top, and a group heading stays at the head of its group.
   - Done when: tests cover the header and the group heading under `--sort-tables` and
     `--sort-deps --sort-grouped`.
-
-- [builder] **Reordering the fields of a dotted dependency moves its comment into the middle**
-  (medium)
-  - Where: `src/toml_sort.rs:209-274`, `:501-516`.
-  - What goes wrong: `# about x` / `x.features = ["a"]` / `x.version = "1"` with `--sort-dep-fields`
-    gives `x.version`, then `# about x`, then `x.features`.
-  - Fix: when the leaves of a dotted table are reordered, move the first leaf's leading comment onto
-    the new first leaf.
-  - Done when: a test with that input keeps the comment above the entry.
-
-- [builder] **A whitespace-only line is not a blank line for sorting** (medium)
-  - Where: `src/toml_sort.rs:542-546` (`leading_blanks`), `:319-340` (`entry_starts_group`); the
-    rule is at `docs/toml-style.md:484`.
-  - What goes wrong (reproduced): `zzz = "1"` / `  ` / `aaa = "2"` under `--sort-deps` moves the
-    blank line to the top of the table. With `--sort-grouped`, the two groups are merged into one.
-  - Fix: count spaces or tabs followed by a newline as a blank line in `leading_blanks` and
-    `set_leading_blanks`.
-  - Done when: whitespace-only and empty separator lines give identical results.
 
 - [architect] **`--sort-grouped` with `--toml-inline-tables section` is not a fixed point**
   (medium)
