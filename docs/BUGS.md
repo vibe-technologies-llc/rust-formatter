@@ -116,19 +116,15 @@ Wrong output, lost content, crashes and unsafe behaviour in code that ships. Fou
   - Fix: drop trailing blank lines after the last comment outside a directive region.
   - Done when: both inputs end in exactly one newline.
 
-- [builder] **The TOML 1.0 lint reports a repeated header-key escape once** (low)
-  - Where: `src/toml_lint.rs:64-68`, `:138-140`.
-  - What goes wrong: `[["\e"]]` twice under `--toml-version 1.0 --check` reports only the first
-    line, so each fix reveals the next.
-  - Fix: scan each table or element header through its own span.
-  - Done when: both sites are reported.
-
-- [builder] **Display width is summed per `char`** (low)
-  - Where: `src/toml_width.rs:10-23`.
-  - What goes wrong: `⚠️` (U+26A0 U+FE0F) is measured as 1 column where terminals and
-    `UnicodeWidthStr::width` give 2, so `--toml-align-comments` and wrapping are off by one.
-  - Fix: measure runs with `UnicodeWidthStr::width`, splitting around tabs.
-  - Done when: an alignment test with an emoji presentation sequence lines up.
+- [builder] **The inline-table width probe still sums width per `char`** (low)
+  - Where: `src/toml_fmt.rs` `InlineWidth::write_str` (calls `toml_width::advance_char` per char).
+  - What goes wrong: `toml_width::advance` now measures runs with `UnicodeWidthStr::width`, so
+    `⚠️` (U+26A0 U+FE0F) is 2 columns there, but the probe that decides whether an inline table
+    fits (and so whether it is promoted to a section) still counts it as 1. Decisions around such
+    sequences are off by one and can disagree with the alignment and wrapping passes.
+  - Fix: buffer the text `InlineWidth` receives and measure it with `toml_width::advance`.
+  - Done when: an inline table whose width crosses the limit only by an emoji presentation sequence
+    is promoted (or kept) the same way the wrapping pass measures it.
 
 ## Runs, errors and panics
 
