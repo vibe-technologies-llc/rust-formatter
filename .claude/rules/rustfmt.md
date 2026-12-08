@@ -59,6 +59,35 @@ paths:
 - A UTF-8 BOM and CRLF survive (`SourceText`, `NewlineStyle`) unless rustfmt's `newline_style`
   says otherwise.
 
+## Writing files
+
+Both languages write through `runner::rewrite_unless_changed`, given the bytes the result was
+formatted from; `runner::atomic_write`, with no comparison, is for the tool's own files (the cache,
+the registry cache).
+
+- A file saved by someone else during the run (an editor, a `--watch` peer) is never overwritten.
+  Right before replacing it, the file is read again and compared with the bytes the run read; on a
+  difference, or when it is gone, nothing is written and the file gets `Error::ChangedDuringRun`
+  (`changed-during-run`). There is no lock: the window is the re-read to the rename.
+- The path is canonicalized first, so a symlink is written through rather than replaced by a
+  regular file, and the temporary file lands in the target's own directory, since a rename cannot
+  cross filesystems.
+- The existing file is opened read-write before anything is written. A refusal is
+  `Error::ReadOnly` (`read-only`) and the file stays as it is; this is the current user's
+  permission, so root still rewrites a `0o444` file.
+- A file with more than one hard link (Unix) is written in place through that handle (compare,
+  write, truncate, sync), so every name sees the new bytes. That write is not atomic.
+- Any other file is replaced by rename: a temporary file in the same directory, written, synced and
+  given the original's permissions (a failure is `Error::PermissionsNotKept`,
+  `permissions-not-kept`, and the original is untouched), then compared and renamed over. The
+  rename makes a new inode, so only the mode bits carry over; ownership, ACLs and extended
+  attributes become those a new file of the formatter's user gets.
+- No handle on the destination may be open at the rename: Windows refuses `MoveFileEx` with
+  `ACCESS_DENIED` while one is, and `File::open` does not grant `FILE_SHARE_DELETE`. Reads of a
+  file about to be written are scoped, and the read-write probe is dropped before the rename.
+- What a write run puts on disk is a fixed point, so it is remembered in the cache by its new
+  bytes and a check straight after the write is warm.
+
 ## The post-pass (`src/rust_pass/`)
 
 `rust_pass::apply` runs on rustfmt's output: attribute ordering (`attributes.rs`), then statement

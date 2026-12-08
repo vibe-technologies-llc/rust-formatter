@@ -11,6 +11,10 @@
 - Exit codes: `0` nothing to do or everything written; `1` `--check`, `--list-different` or
   `hook status` found work or absence; `2` an error. A file that cannot be read, parsed or written
   does not stop the rest of the tree (unless `--fail-fast`); the run finishes and exits `2`.
+- A write that would lose something is refused per file, never forced: a file saved by someone else
+  during the run (`ChangedDuringRun`), one the user cannot write (`ReadOnly`), one whose
+  permissions could not be carried to its replacement (`PermissionsNotKept`). The policy is in
+  `rustfmt.md`, under "Writing files".
 - A failure after files were already written (a later chunk's rustfmt spawn, the `#[path]` probe
   after the pool) is an entry in the target's errors, never an `Err` that drops the outcomes, counts
   and cache records gathered so far.

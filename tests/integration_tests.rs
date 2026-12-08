@@ -2485,3 +2485,144 @@ fn a_spawn_failure_after_the_pool_keeps_the_files_already_rewritten() {
         "#[path = \"inner/m.rs\"]\nmod m;\npub fn f() {}\n"
     );
 }
+
+#[cfg(unix)]
+fn rustfmt_saving_over(dir: &Path, target: &Path, saved: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let found = Command::new("rustup")
+        .args(["which", "rustfmt", "--toolchain", "nightly"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())?;
+    let real = String::from_utf8(found.stdout).unwrap();
+    let shim = dir.join("rustfmt");
+
+    fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\n\
+             for arg in \"$@\"; do case \"$arg\" in *.rs) '{real}' \"$@\"; status=$?; \
+             printf '%s' '{saved}' > '{target}'; exit $status;; esac; done\n\
+             exec '{real}' \"$@\"\n",
+            real = real.trim(),
+            target = target.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+    Some(shim)
+}
+
+fn errors_with_code<'a>(report: &'a serde_json::Value, code: &str) -> Vec<&'a str> {
+    report["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|error| error["code"] == code)
+        .filter_map(|error| error["path"].as_str())
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_save_made_while_rustfmt_runs_survives_and_is_reported() {
+    needs_nightly!();
+
+    let bin = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    let saved_over = root.join("a.rs");
+    let untouched = root.join("b.rs");
+    let saved = "fn saved(  ) {}\n";
+
+    let Some(shim) = rustfmt_saving_over(bin.path(), &saved_over, saved) else {
+        return;
+    };
+
+    fs::write(&saved_over, "fn  a( ){}\n").unwrap();
+    fs::write(&untouched, "fn  b( ){}\n").unwrap();
+
+    let output = formatter()
+        .current_dir(&root)
+        .env("RUSTFMT", &shim)
+        .args(["--toolchain", "auto", "--message-format", "json"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+
+    assert_eq!(output.status.code(), Some(2), "{report}");
+    assert_eq!(report["exit_code"], 2);
+    assert_eq!(
+        errors_with_code(&report, "changed-during-run"),
+        [saved_over.display().to_string()],
+        "{report}"
+    );
+    assert_eq!(fs::read_to_string(&saved_over).unwrap(), saved);
+    assert_eq!(fs::read_to_string(&untouched).unwrap(), "fn b() {}\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hard_linked_file_is_rewritten_through_every_name() {
+    use std::os::unix::fs::MetadataExt;
+
+    let temp = tempdir().unwrap();
+    let tree = temp.path().join("tree");
+    let named = tree.join("a.toml");
+    let other = temp.path().join("elsewhere.toml");
+
+    fs::create_dir(&tree).unwrap();
+    fs::write(&named, "a  =  1\n").unwrap();
+    fs::hard_link(&named, &other).unwrap();
+
+    let inode = fs::metadata(&named).unwrap().ino();
+
+    formatter().arg(&tree).assert().success();
+
+    assert_eq!(fs::read_to_string(&named).unwrap(), "a = 1\n");
+    assert_eq!(fs::read_to_string(&other).unwrap(), "a = 1\n");
+    assert_eq!(fs::metadata(&named).unwrap().ino(), inode);
+    assert_eq!(fs::metadata(&named).unwrap().nlink(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_read_only_file_is_refused_and_the_rest_still_written() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let locked = root.join("a.toml");
+    let open = root.join("b.toml");
+
+    fs::write(&locked, "a  =  1\n").unwrap();
+    fs::write(&open, "b  =  1\n").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o444)).unwrap();
+
+    if fs::OpenOptions::new().write(true).open(&locked).is_ok() {
+        eprintln!("SKIP: file permissions are not enforced for this user");
+        return;
+    }
+
+    let output = formatter()
+        .args(["--message-format", "json"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+
+    assert_eq!(output.status.code(), Some(2), "{report}");
+    assert_eq!(
+        errors_with_code(&report, "read-only"),
+        [locked.display().to_string()],
+        "{report}"
+    );
+    assert_eq!(fs::read_to_string(&locked).unwrap(), "a  =  1\n");
+    assert_eq!(
+        fs::metadata(&locked).unwrap().permissions().mode() & 0o777,
+        0o444
+    );
+    assert_eq!(fs::read_to_string(&open).unwrap(), "b = 1\n");
+}

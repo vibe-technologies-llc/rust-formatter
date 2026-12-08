@@ -1078,6 +1078,24 @@ rustfmt follows. `RUST_FORMATTER_CACHE=0` switches it off without a flag, and
 like every other setting's variable it yields to an explicit `--cache` or
 `--no-cache`.
 
+#### How files are written
+
+A file is only rewritten when its formatting changes, and never over a save
+made while it was being formatted: right before writing, the file is read
+again, and if it no longer holds the bytes the run formatted, it is left as it
+is and reported (`changed-during-run`, exit code `2`). Run the formatter again
+to format what it holds now.
+
+A file the current user cannot write is refused (`read-only`) rather than
+replaced. A file with more than one hard link is rewritten in place, so every
+name sees the new text; that one write is not atomic. Every other file is
+written to a temporary file beside it and renamed over it, so a reader never
+sees half a file. The rename gives the file a new inode: its permission bits are
+carried over (and if they cannot be, the file is left alone with a
+`permissions-not-kept` error), but its owner, group, ACLs and extended
+attributes become those of a new file created by the user running the
+formatter.
+
 ### Custom Options & Pass-through
 
 Override or add rustfmt options, or drop one of rust-formatter's defaults:

@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fmt::Write as _,
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, Write},
     num::NonZeroUsize,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -3043,7 +3043,7 @@ fn write_formatted_rust(
     let encoded = encode_source(&text, source);
 
     if encoded != original {
-        atomic_write(path, &encoded).map_err(|err| attributed_to(path, err))?;
+        rewrite_unless_changed(path, original, &encoded).map_err(|err| attributed_to(path, err))?;
         outcome.changed.push(rust_outcome(
             &simplify_path(path.to_path_buf()),
             FileStatus::Formatted,
@@ -3911,18 +3911,18 @@ fn read_and_format_toml(
     let cacheable = job.cache.enabled() && !(job.lookup.is_some() && is_cargo_manifest(path));
     let unchanged_prewarm = job.prewarmed.get(path).and_then(|warmed| {
         let on_disk = fs::read(path).ok()?;
-        warmed.source_if_unchanged(&on_disk).cloned()
+        let source = warmed.source_if_unchanged(&on_disk).cloned()?;
+
+        Some((on_disk, source))
     });
 
-    let source = if let Some(source) = unchanged_prewarm {
+    bytes.clear();
+
+    let source = if let Some((on_disk, source)) = unchanged_prewarm {
+        *bytes = on_disk;
         source
     } else {
-        bytes.clear();
         {
-            // The handle has to be closed before `atomic_write` renames
-            // over this path: Windows refuses MoveFileEx with
-            // ACCESS_DENIED while another handle is open, and `File::open`
-            // does not grant FILE_SHARE_DELETE.
             let mut file = File::open(path).map_err(|err| Error::io(path, err))?;
 
             file.read_to_end(bytes)
@@ -4001,9 +4001,7 @@ fn read_and_format_toml(
 
     let encoded = encode_toml_source(&formatted, &source, &options.toml_style);
 
-    atomic_write(path, &encoded)?;
-    // What is on disk now is a fixed point, so a check run straight after a
-    // write run is warm rather than paying for the whole tree again.
+    rewrite_unless_changed(path, bytes, &encoded)?;
     if cacheable && quiet {
         fresh.push(cache::fingerprint(path, &encoded, job.cache_key));
     }
@@ -4160,13 +4158,92 @@ pub(crate) fn encode_toml_source(
 }
 
 pub(crate) fn atomic_write(path: &Path, contents: &[u8]) -> Result<()> {
-    // Renaming over a symlink would replace the link with a regular file and
-    // leave the real file holding the old bytes, so resolve it first. The
-    // temporary file has to land in the resolved directory too, or the rename
-    // crosses a filesystem.
+    write_file(path, contents, None)
+}
+
+fn rewrite_unless_changed(path: &Path, original: &[u8], contents: &[u8]) -> Result<()> {
+    write_file(path, contents, Some(original))
+}
+
+fn write_file(path: &Path, contents: &[u8], original: Option<&[u8]>) -> Result<()> {
     let dest = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let path = dest.as_path();
-    let dir = path
+    let existing = match fs::metadata(&dest) {
+        Ok(meta) if meta.is_file() => Some(open_for_writing(path, &dest)?),
+        _ => None,
+    };
+    let Some(file) = existing else {
+        return replace_by_rename(path, &dest, None, contents, original);
+    };
+    let meta = file.metadata().map_err(|err| Error::io(path, err))?;
+
+    if link_count(&meta) > 1 {
+        return write_in_place(path, file, contents, original);
+    }
+    drop(file);
+    replace_by_rename(path, &dest, Some(meta.permissions()), contents, original)
+}
+
+fn open_for_writing(path: &Path, dest: &Path) -> Result<File> {
+    File::options()
+        .read(true)
+        .write(true)
+        .open(dest)
+        .map_err(|err| match err.kind() {
+            io::ErrorKind::PermissionDenied => Error::ReadOnly {
+                path: path.to_path_buf(),
+            },
+            _ => Error::io(path, err),
+        })
+}
+
+#[cfg(unix)]
+fn link_count(meta: &fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+
+    meta.nlink()
+}
+
+#[cfg(not(unix))]
+fn link_count(_: &fs::Metadata) -> u64 {
+    1
+}
+
+fn write_in_place(
+    path: &Path,
+    mut file: File,
+    contents: &[u8],
+    original: Option<&[u8]>,
+) -> Result<()> {
+    let io_error = |err| Error::io(path, err);
+
+    if let Some(original) = original {
+        let mut current = Vec::with_capacity(original.len());
+
+        file.read_to_end(&mut current).map_err(io_error)?;
+        if current != original {
+            return Err(Error::ChangedDuringRun {
+                path: path.to_path_buf(),
+            });
+        }
+        file.rewind().map_err(io_error)?;
+    }
+
+    file.write_all(contents).map_err(io_error)?;
+
+    let end = file.stream_position().map_err(io_error)?;
+
+    file.set_len(end).map_err(io_error)?;
+    file.sync_data().map_err(io_error)
+}
+
+fn replace_by_rename(
+    path: &Path,
+    dest: &Path,
+    permissions: Option<fs::Permissions>,
+    contents: &[u8],
+    original: Option<&[u8]>,
+) -> Result<()> {
+    let dir = dest
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
@@ -4178,12 +4255,30 @@ pub(crate) fn atomic_write(path: &Path, contents: &[u8]) -> Result<()> {
     tmp.as_file()
         .sync_data()
         .map_err(|err| Error::io(tmp.path(), err))?;
-    if let Ok(meta) = fs::metadata(path) {
-        let _ = tmp.as_file().set_permissions(meta.permissions());
+    if let Some(permissions) = permissions {
+        tmp.as_file()
+            .set_permissions(permissions)
+            .map_err(|source| Error::PermissionsNotKept {
+                path: path.to_path_buf(),
+                source,
+            })?;
     }
-    tmp.persist(path)
-        .map_err(|err| Error::io(path, err.error))?;
+    if let Some(original) = original {
+        unchanged_since(path, dest, original)?;
+    }
+    tmp.persist(dest)
+        .map_err(|err| Error::io(dest, err.error))?;
     Ok(())
+}
+
+fn unchanged_since(path: &Path, dest: &Path, original: &[u8]) -> Result<()> {
+    match fs::read(dest) {
+        Ok(current) if current == original => Ok(()),
+        Err(err) if err.kind() != io::ErrorKind::NotFound => Err(Error::io(path, err)),
+        _ => Err(Error::ChangedDuringRun {
+            path: path.to_path_buf(),
+        }),
+    }
 }
 
 /// The edition of the manifest owning `path`, for a buffer that has no file of
@@ -5811,6 +5906,71 @@ error[E0670]: `async fn` is not permitted in Rust 2015
             fs::read_to_string(&manifest).unwrap(),
             "[package]\nname = \"x\"\n[dependencies]\nclap = \"4.6\"\nserde = \"1\"\n"
         );
+    }
+
+    #[test]
+    fn a_manifest_saved_while_it_is_formatted_keeps_the_save() {
+        struct SavingLookup<'a> {
+            manifest: &'a Path,
+            saved: &'a str,
+        }
+        impl VersionLookup for SavingLookup<'_> {
+            fn resolve(&self, _: DepRequest<'_>, _: Option<PartialVersion>) -> Resolution {
+                fs::write(self.manifest, self.saved).unwrap();
+                Resolution::Skipped(SkipReason::NoMatchingRelease)
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let manifest = temp.path().join("Cargo.toml");
+        let saved = "[package]\nname   =   \"saved\"\n";
+
+        fs::write(
+            &manifest,
+            "[package]\nname   =   \"x\"\n[dependencies]\nclap = \"4.6\"\n",
+        )
+        .unwrap();
+
+        let lookup = SavingLookup {
+            manifest: &manifest,
+            saved,
+        };
+        let options = FormatterOptions::default();
+        let cache = Cache::default();
+
+        let job = TomlJob {
+            options: &options,
+            lookup: Some(&lookup),
+            context: &ManifestContext::default(),
+            prewarmed: &AHashMap::new(),
+            cache: &cache,
+            cache_key: 0,
+        };
+
+        let Err(err) = read_and_format_toml(
+            &manifest,
+            job,
+            &mut Vec::new(),
+            &mut TomlOutcome::default(),
+            &mut Vec::new(),
+        ) else {
+            panic!("a manifest saved over during formatting was written");
+        };
+
+        assert_eq!(err.diagnostic().code, "changed-during-run");
+        assert_eq!(err.diagnostic().path, Some(manifest.as_path()));
+        assert_eq!(fs::read_to_string(&manifest).unwrap(), saved);
+    }
+
+    #[test]
+    fn a_file_removed_during_the_run_is_not_written_back() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("gone.toml");
+
+        let err = rewrite_unless_changed(&path, b"a  =  1\n", b"a = 1\n").unwrap_err();
+
+        assert_eq!(err.diagnostic().code, "changed-during-run");
+        assert!(!path.exists());
     }
 
     #[test]

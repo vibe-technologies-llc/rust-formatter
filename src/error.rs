@@ -264,6 +264,32 @@ pub enum Error {
     )]
     PreviewNotSingleFile { count: usize },
 
+    #[error(
+        "{} changed on disk while it was being formatted, so the formatted text was not \
+         written over it.\n\
+         Run the formatter again to format what the file holds now.",
+        .path.display()
+    )]
+    ChangedDuringRun { path: PathBuf },
+
+    #[error(
+        "{} is not writable, so it was left as it is.\n\
+         Make it writable to have it formatted, or exclude it.",
+        .path.display()
+    )]
+    ReadOnly { path: PathBuf },
+
+    #[error(
+        "The permissions of {} could not be given to its rewritten copy, so it was left as \
+         it is: {source}",
+        .path.display()
+    )]
+    PermissionsNotKept {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+
     #[error("I/O error at {}: {source}", .path.display())]
     Io {
         path: PathBuf,
@@ -537,6 +563,9 @@ impl Error {
                 attached("format-panicked", path, format!("panicked: {message}"))
             }
             Self::PreviewNotSingleFile { .. } => plain("preview-not-single-file"),
+            Self::ChangedDuringRun { path } => at("changed-during-run", path),
+            Self::ReadOnly { path } => at("read-only", path),
+            Self::PermissionsNotKept { path, .. } => at("permissions-not-kept", path),
             Self::Io { path, source } => attached("io", path, source.to_string()),
             Self::Usage(_) => plain("usage"),
         }
