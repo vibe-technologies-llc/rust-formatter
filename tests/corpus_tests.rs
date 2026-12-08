@@ -244,7 +244,8 @@ mod the_oracles_can_fail {
         oracle::{Movement, collapse_version_tables},
         profiles,
         support::{
-            comments::{anchors_survive, comments as comment_bodies},
+            comments::{anchors_survive, anchors_survive_around, comments as comment_bodies},
+            directives::region_spans,
             parse_spellings, parse_tree, tree_of,
         },
     };
@@ -431,6 +432,15 @@ mod the_oracles_can_fail {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn comments_inside_a_region_stay_where_the_region_put_them() {
+        let source = "# fmt: off\n[features]\n# note\n# fmt: on\nx16 = []\ndefault = []\n";
+        let sorted = "# fmt: off\n[features]\n# note\n# fmt: on\ndefault = []\nx16 = []\n";
+
+        assert!(anchors_survive(source, sorted, false).is_err());
+        assert!(anchors_survive_around(source, sorted, false, &region_spans(source)).is_ok());
     }
 
     #[test]

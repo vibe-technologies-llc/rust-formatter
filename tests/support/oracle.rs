@@ -5,7 +5,7 @@ use toml_edit::{DocumentMut, InlineTable, Item, Table, Value};
 
 use super::{
     comments::{self, Unmatched},
-    directives::{regions, regions_survive, regroup_moves_a_region},
+    directives::{region_spans, regions, regions_survive, regroup_moves_a_region},
     spellings::{self, spellings},
     styles::Profile,
     toml_tree::{Tree, tree_of},
@@ -200,7 +200,13 @@ pub fn check(source: &str, profile: &Profile) -> Result<(), Violation> {
         });
     }
 
-    comments::anchors_survive(reference, &once, movement.arrays)
+    let frozen = if profile.style.directives {
+        region_spans(reference)
+    } else {
+        Vec::new()
+    };
+
+    comments::anchors_survive_around(reference, &once, movement.arrays, &frozen)
         .map_err(Violation::CommentMoved)?;
 
     if left_as_written {

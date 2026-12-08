@@ -1,14 +1,5 @@
-/// The exact text of every `fmt: off` region in a TOML document, in source
-/// order.
-///
-/// Written against the raw bytes rather than reusing `toml_directive`, for the
-/// same reason `comments` is: an oracle that shares the implementation's idea of
-/// where a marker is cannot catch the implementation misplacing one. It knows
-/// only that a `#` inside a string is not a comment.
-///
-/// A missing final newline is supplied first. The formatter always writes one,
-/// and a region that reaches the end of the document would otherwise be reported
-/// as changed for a reason that has nothing to do with the region.
+use std::ops::Range;
+
 pub fn regions(src: &str) -> Vec<String> {
     let owned;
     let src = if src.is_empty() || src.ends_with('\n') {
@@ -18,6 +9,13 @@ pub fn regions(src: &str) -> Vec<String> {
         &owned
     };
 
+    region_spans(src)
+        .into_iter()
+        .map(|span| src[span].to_owned())
+        .collect()
+}
+
+pub fn region_spans(src: &str) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut open: Option<usize> = None;
 
@@ -25,7 +23,7 @@ pub fn regions(src: &str) -> Vec<String> {
         match (marker(body), open) {
             (Some(Marker::Off), None) => open = Some(line_start(src, at)),
             (Some(Marker::On), Some(start)) => {
-                out.push(src[start..line_end(src, at)].to_owned());
+                out.push(start..line_end(src, at));
                 open = None;
             }
             _ => {}
@@ -33,7 +31,7 @@ pub fn regions(src: &str) -> Vec<String> {
     }
 
     if let Some(start) = open {
-        out.push(src[start..].to_owned());
+        out.push(start..src.len());
     }
     out
 }

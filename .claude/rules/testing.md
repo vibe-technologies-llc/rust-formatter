@@ -57,8 +57,11 @@ paths:
   sorted (spellings stay keyed by path, with array indices erased when arrays moved). On top of
   the comment list, `comments::anchors_survive` ties every comment to the entry it trails or
   introduces and requires a matching output comment on a related path (prefix either way). A
-  detached block, a comment that ends its container and a comment on a lone comma line are
-  anchored loosely on the source side. The comment oracle trims only spaces and tabs.
+  detached block, a comment that ends its container, a comment on a lone comma line and (with
+  directives on) any comment inside a `fmt: off` region are anchored loosely on the source side:
+  a region's lines stay where they are while the entries below its `fmt: on` are sorted, and
+  `regions_survive` already holds them byte for byte. The region scanner reads raw bytes rather
+  than reusing `toml_directive`, so it cannot share the implementation's idea of a marker. The comment oracle trims only spaces and tabs.
 - The generator writes comments after a value, after a comma, before a closing bracket and after a
   nested container, dotted keys inside braces, cargo-shaped tables (dependencies with
   `{ version = .. }` entries, `[package]`, `[features]`, `[[bin]]`, ...) and comments with

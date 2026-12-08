@@ -165,6 +165,10 @@ pub enum Side {
 }
 
 pub fn anchored(src: &str, side: Side) -> Option<Vec<Anchored>> {
+    anchored_outside(src, side, &[])
+}
+
+fn anchored_outside(src: &str, side: Side, frozen: &[Range<usize>]) -> Option<Vec<Anchored>> {
     let doc = Document::parse(src).ok()?;
     let mut map = Landmarks::default();
 
@@ -175,15 +179,28 @@ pub fn anchored(src: &str, side: Side) -> Option<Vec<Anchored>> {
             .into_iter()
             .map(|(at, body)| Anchored {
                 body: canonical(body.trim_matches(EDGE_WHITESPACE)),
-                anchor: map.anchor(src, at, side),
+                anchor: if frozen.iter().any(|span| span.contains(&at)) {
+                    Anchor::Unanchored
+                } else {
+                    map.anchor(src, at, side)
+                },
             })
             .collect(),
     )
 }
 
 pub fn anchors_survive(reference: &str, output: &str, arrays_moved: bool) -> Result<(), Unmatched> {
+    anchors_survive_around(reference, output, arrays_moved, &[])
+}
+
+pub fn anchors_survive_around(
+    reference: &str,
+    output: &str,
+    arrays_moved: bool,
+    frozen: &[Range<usize>],
+) -> Result<(), Unmatched> {
     let (Some(expected), Some(actual)) = (
-        anchored(reference, Side::Reference),
+        anchored_outside(reference, Side::Reference, frozen),
         anchored(output, Side::Output),
     ) else {
         return Ok(());
