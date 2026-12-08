@@ -18,17 +18,6 @@ audit of 2026-12-07 at `dd65393`. See [ROADMAP.md](ROADMAP.md) for the entry for
   - Done when: `cargo tree --locked -i aws-lc-sys` (and `-i cc`) finds nothing for the default
     features.
 
-## Error types
-
-- [builder] **`Error::Config` wraps a formatted message** (low)
-  - Where: `src/error.rs:143-144`; built at `src/settings.rs:290`, `:511`, `:547`, `:557`, `:574`,
-    `:594`, `:880`, `:980`.
-  - What goes wrong: eight unrelated failures share `Config { path, message: String }` and the
-    diagnostic code `config`, so JSON consumers cannot tell them apart. This is the catch-all the
-    error convention forbids.
-  - Fix: one variant per failure with typed fields and its own diagnostic code.
-  - Done when: `Error::Config` is gone and each former site has a named variant.
-
 ## Duplication
 
 - [builder] **Comment detection is written twice** (low)
