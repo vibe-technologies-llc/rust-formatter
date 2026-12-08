@@ -244,27 +244,10 @@ Wrong output, lost content, crashes and unsafe behaviour in code that ships. Fou
   - Done when: two mock registries on different ports with different data each get their own
     answers, and two index directories with different mtimes resolve correctly.
 
-- [builder] **A repository-chosen toolchain name reaches `rustup` as an option** (low)
-  - Where: `src/toolchain_file.rs:54-88`, `src/settings.rs:910-924`, `src/toolchain.rs:257-263`,
-    `:314-331`, `:360-363`, `:383-399`.
-  - What goes wrong: `channel = "--override"` in a cloned repository's `rust-toolchain.toml` becomes
-    `rustup toolchain install --override --component rustfmt` after `--install-toolchain` or a `y`
-    at the prompt. The prompt also prints the channel and rustup's stderr unfiltered.
-  - Fix: accept only rustup's channel grammar (no leading `-`, no path separators, no control
-    characters) at the settings boundary, and pass `--` before positional names.
-  - Done when: a shim test logging one argument per line shows a dash-prefixed channel refused.
-
 - [builder] **The index cache ignores `--no-cache` and is written under `--check`** (low)
   - Where: `src/registry.rs:160`, `:244-246`, `:507-509`, `src/runner.rs:232-241`.
   - Fix: pass the run's cache flag into `RegistryOptions`.
   - Done when: the registry cache directory is empty after `--no-cache` and after `--check`.
-
-- [builder] **`on_path` takes any file named `rustfmt` or `cargo`** (low)
-  - Where: `src/toolchain.rs:422-427`, `:239-243`.
-  - What goes wrong: a non-executable file earlier in `PATH` shadows the real binary, and a relative
-    `PATH` entry such as `.` picks up a binary planted in the repository being formatted.
-  - Fix: require the execute bit on Unix and skip relative entries.
-  - Done when: a unit test with a non-executable `rustfmt` earlier in `PATH` skips it.
 
 ## Output
 
