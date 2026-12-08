@@ -637,6 +637,85 @@ fn upgrade_flags_reach_across_a_major_and_into_a_pin() {
 }
 
 #[test]
+fn an_incompatible_upgrade_renders_each_requirement_for_its_target() {
+    needs_nightly!();
+
+    let route = |request: &Request| match request.name.as_str() {
+        "zeroed" | "careted" | "minor" | "tilded" | "exact" | "wild" => Reply::ok(index_jsonl(&[
+            ("0.0.7", false),
+            ("1.2.3", false),
+            ("3.1.0", false),
+        ])),
+        _ => Reply::status(404),
+    };
+    let fixture = Fixture::new(route);
+
+    write_project(
+        fixture.path(),
+        "[dependencies]\nzeroed = \"0.0\"\ncareted = \"^0.0\"\nminor = \"0.1\"\n\
+         tilded = \"~1.2\"\nexact = \"=1.2.3\"\nwild = \"1.*\"\n",
+    );
+
+    fixture
+        .run()
+        .args(["--upgrade", "--upgrade-incompatible", "--upgrade-pinned"])
+        .assert()
+        .success();
+
+    let text = fixture.text();
+
+    for expected in [
+        "zeroed = \"3.1.0\"",
+        "careted = \"^3.1.0\"",
+        "minor = \"3.1.0\"",
+        "tilded = \"~3.1.0\"",
+        "exact = \"=3.1.0\"",
+        "wild = \"3.1.0\"",
+    ] {
+        assert!(text.contains(expected), "missing {expected} in {text}");
+    }
+}
+
+#[test]
+fn a_plain_run_does_not_call_an_exact_requirement_pinned() {
+    needs_nightly!();
+
+    let fixture = Fixture::with("[dependencies]\nserde = \"=1.0.0\"\n");
+
+    let output = fixture
+        .run()
+        .arg("--verbose")
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+
+    assert!(!stderr.contains("pinned"), "{stderr}");
+    assert!(!stderr.contains("--upgrade-pinned"), "{stderr}");
+    assert!(fixture.text().contains("serde = \"=1.0.0\""));
+    assert_eq!(fixture.registry.hits(), Vec::<String>::new());
+}
+
+#[test]
+fn an_upgrade_without_the_pinned_flag_still_reports_an_exact_requirement_as_pinned() {
+    needs_nightly!();
+
+    let fixture = Fixture::with("[dependencies]\nserde = \"=1.0.0\"\n");
+
+    let output = fixture
+        .run()
+        .args(["--upgrade", "--verbose"])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+
+    assert!(stderr.contains("--upgrade-pinned"), "{stderr}");
+}
+
+#[test]
 fn the_disk_cache_revalidates_rather_than_refetching() {
     needs_nightly!();
 

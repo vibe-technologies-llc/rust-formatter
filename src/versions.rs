@@ -1,12 +1,11 @@
 use std::{
+    collections::{HashMap, HashSet},
     fmt,
     sync::{
         Arc, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicUsize, Ordering},
     },
 };
-
-use ahash::{AHashMap, AHashSet};
 
 use crate::{
     registry::{IndexEntry, LookupError, Registry, RegistryOptions},
@@ -173,7 +172,7 @@ pub struct LookupPolicy {
 }
 
 type Entries = Result<Arc<[IndexEntry]>, Arc<LookupError>>;
-type EntryCells = AHashMap<Box<str>, Arc<OnceLock<Entries>>>;
+type EntryCells = HashMap<Box<str>, Arc<OnceLock<Entries>>>;
 
 pub struct RegistryLookup {
     registry: Registry,
@@ -318,7 +317,7 @@ impl VersionLookup for RegistryLookup {
         };
 
         if !self.wants(&req) {
-            return Resolution::Skipped(if req.is_complete() && req.is_pinned() {
+            return Resolution::Skipped(if self.policy.upgrade.enabled && req.is_pinned() {
                 SkipReason::Pinned
             } else {
                 SkipReason::AlreadyComplete
@@ -386,7 +385,7 @@ impl RegistryLookup {
     /// Crate names this run would act on that have no entry list yet.
     fn pending<'a>(&self, requests: &[DepRequest<'a>]) -> Vec<&'a str> {
         let cells = lock(&self.cells);
-        let mut seen = AHashSet::with_capacity(requests.len());
+        let mut seen = HashSet::with_capacity(requests.len());
         let mut pending = Vec::new();
 
         for request in requests {
@@ -685,6 +684,20 @@ mod tests {
         });
 
         assert!(with_pinned.wants(&Requirement::parse("=1.0.0").unwrap()));
+    }
+
+    #[test]
+    fn an_exact_requirement_is_only_pinned_while_upgrading() {
+        let request = DepRequest {
+            name: "serde",
+            req: "=1.0.0",
+        };
+        let plain = make_lookup(LookupPolicy::default());
+
+        assert_eq!(
+            plain.resolve(request, None),
+            Resolution::Skipped(SkipReason::AlreadyComplete)
+        );
     }
 
     #[test]

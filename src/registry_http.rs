@@ -41,6 +41,10 @@ pub struct HttpOptions {
 #[derive(Debug)]
 pub enum HttpError {
     Transport(String),
+    Proxy {
+        url: String,
+        details: String,
+    },
     Status {
         code: u16,
         retry_after: Option<Duration>,
@@ -70,6 +74,7 @@ impl fmt::Display for HttpError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Transport(details) => write!(f, "{details}"),
+            Self::Proxy { url, details } => write!(f, "proxy {url} is unusable: {details}"),
             Self::Status { code, .. } => write!(f, "http status {code}"),
             Self::Tls(details) => write!(
                 f,
@@ -310,10 +315,28 @@ fn tls_config(cainfo: Option<&Path>) -> Result<TlsConfig, HttpError> {
 
 fn proxy(configured: Option<&str>) -> Result<Option<Proxy>, HttpError> {
     match configured {
-        Some(url) => Proxy::new(url)
-            .map(Some)
-            .map_err(|err| HttpError::Transport(format!("proxy {url} is unusable: {err}"))),
+        Some(url) => Proxy::new(url).map(Some).map_err(|err| HttpError::Proxy {
+            url: redact_userinfo(url),
+            details: err.to_string().replace(url, "***"),
+        }),
         None => Ok(Proxy::try_from_env().map_or_default(Some)),
+    }
+}
+
+fn redact_userinfo(url: &str) -> String {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+
+    let (authority, tail) = rest.split_at(authority_end);
+
+    let Some((_, host)) = authority.rsplit_once('@') else {
+        return url.to_owned();
+    };
+
+    if scheme.is_empty() {
+        format!("***@{host}{tail}")
+    } else {
+        format!("{scheme}://***@{host}{tail}")
     }
 }
 
@@ -365,6 +388,33 @@ mod tests {
             allow_cleartext: false,
             user_agent: "rust-formatter/test".to_owned(),
         }
+    }
+
+    #[test]
+    fn a_rejected_proxy_url_does_not_echo_its_credentials() {
+        for url in [
+            "ftp://user:hunter2@proxy.example:8080",
+            "gopher://user:hunter2@proxy.example",
+        ] {
+            let err = proxy(Some(url)).map(|_| ()).expect_err(url);
+            let message = err.to_string();
+
+            assert!(!message.contains("hunter2"), "{url}: {message}");
+            assert!(!format!("{err:?}").contains("hunter2"), "{url}: {err:?}");
+        }
+    }
+
+    #[test]
+    fn userinfo_is_replaced_and_the_rest_of_the_url_kept() {
+        assert_eq!(
+            redact_userinfo("http://user:pw@proxy.example:8080/path?q=1"),
+            "http://***@proxy.example:8080/path?q=1"
+        );
+        assert_eq!(
+            redact_userinfo("http://proxy.example:8080"),
+            "http://proxy.example:8080"
+        );
+        assert_eq!(redact_userinfo("not a url"), "not a url");
     }
 
     #[test]

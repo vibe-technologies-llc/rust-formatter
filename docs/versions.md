@@ -39,7 +39,7 @@ anchors a version rather than bounding one, and it does not name a pre-release.
 | `~1` | `>=1.0.0, <2.0.0` | `^1.7.3` | a major-only tilde bounds the major, as a caret does |
 | `=1.2` | `>=1.2.0, <1.3.0` | `=1.2.9` | **narrows** — see below |
 | `0.4` | `>=0.4.0, <0.5.0` | `0.4.33` | a `0.x` caret bounds the minor |
-| `0.0`, `^0.0` | `>=0.0.0, <0.1.0` | `~0.0.7` | `0.0.7` would mean `=0.0.7`, so a tilde keeps the minor |
+| `0.0`, `^0.0` | `>=0.0.0, <0.1.0` | `~0.0.7` | `0.0.7` would mean `=0.0.7`, so a tilde keeps the minor while the result is `0.0.x` |
 | `1.*`, `1.x` | `>=1.0.0, <2.0.0` | `1.7.3` | the wildcard is replaced |
 | `1.2.*`, `1.2.x` | `>=1.2.0, <1.3.0` | `~1.2.9` | a patch wildcard is a tilde, not a caret |
 | `1.2.3` | `>=1.2.3, <2.0.0` | *(unchanged)* | already complete; see `--upgrade` |
@@ -167,6 +167,11 @@ bumping to a newer release is a separate opt-in. The vocabulary is cargo-edit's.
 | `--upgrade-pinned` | include `=` requirements, which are otherwise left alone |
 
 `--upgrade-incompatible` and `--upgrade-pinned` both require `--upgrade`.
+
+The operator is chosen from the version written. A `0.0`, `^0.0` or `~0.0` keeps
+its tilde only while the result stays inside `0.0.x` (`~0.0.7`); once an upgrade
+leaves it the requirement is written like any other (`0.0` to `3.1.0`, `^0.0` to
+`^3.1.0`), so later `3.x` releases remain admitted.
 
 ### Interaction with `cargo upgrade`
 

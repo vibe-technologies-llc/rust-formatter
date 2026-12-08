@@ -1,10 +1,10 @@
 use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
+    collections::HashMap,
     fmt::Write as _,
 };
 
-use ahash::AHashMap;
 use toml_edit::{
     Array, Decor, Document, DocumentMut, InlineTable, Item, Key, KeyMut, RawString, Table,
     TableLike, TomlError, Value,
@@ -139,7 +139,7 @@ fn format_regions(
         style,
         lookup: None,
         rust_version: None,
-        spans: AHashMap::default(),
+        spans: HashMap::default(),
         records: RefCell::new(Vec::new()),
         leading_header: None,
         header_index: Cell::new(0),
@@ -290,7 +290,7 @@ struct Formatter<'a> {
     lookup: Option<&'a dyn VersionLookup>,
     rust_version: Option<PartialVersion>,
     /// Byte offset of each dependency key, keyed by section and key.
-    spans: AHashMap<String, usize>,
+    spans: HashMap<String, usize>,
     records: RefCell<Vec<VersionRecord>>,
     /// Traversal index of the header that opens the document, if one does.
     leading_header: Option<usize>,
@@ -2142,14 +2142,14 @@ fn span_key(section: &str, crate_key: &str) -> String {
 
 /// Byte offsets of every dependency key, taken while the parse still carries
 /// spans so a check-mode finding can name a line.
-fn dep_spans(table: &Table) -> AHashMap<String, usize> {
-    let mut out = AHashMap::default();
+fn dep_spans(table: &Table) -> HashMap<String, usize> {
+    let mut out = HashMap::default();
 
     collect_dep_spans(table, Scope::ROOT, &mut out);
     out
 }
 
-fn collect_dep_spans(table: &Table, scope: Scope<'_>, out: &mut AHashMap<String, usize>) {
+fn collect_dep_spans(table: &Table, scope: Scope<'_>, out: &mut HashMap<String, usize>) {
     for (key, item) in table {
         if scope.kind.holds_deps()
             && let Some(start) = table.key(key).and_then(Key::span).map(|span| span.start)
@@ -4391,7 +4391,7 @@ mod tests {
             style,
             lookup: None,
             rust_version: None,
-            spans: AHashMap::default(),
+            spans: HashMap::default(),
             records: RefCell::new(Vec::new()),
             leading_header: None,
             header_index: Cell::new(0),

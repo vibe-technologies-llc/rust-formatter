@@ -53,14 +53,13 @@ impl fmt::Display for Unpinnable {
     }
 }
 
-/// A cargo dependency requirement this tool may rewrite: exactly one comparator,
-/// an operator that anchors rather than bounds, and no pre-release.
 #[derive(Clone, Debug)]
 pub struct Requirement {
     req: VersionReq,
     operator: Operator,
     complete: bool,
-    prefix: &'static str,
+    names_minor: bool,
+    caret_bounds_minor: bool,
     lower_bound: Version,
 }
 
@@ -105,12 +104,6 @@ impl Requirement {
         let complete = names_patch && operator != Operator::Wildcard;
         let caret_bounds_minor =
             comparator.major == 0 && comparator.minor == Some(0) && !names_patch;
-        let prefix = match operator {
-            Operator::Wildcard if names_minor => Operator::Tilde.as_str(),
-            Operator::Tilde if !names_minor => Operator::Caret.as_str(),
-            Operator::Implicit | Operator::Caret if caret_bounds_minor => Operator::Tilde.as_str(),
-            other => other.as_str(),
-        };
         let lower_bound = Version::new(
             comparator.major,
             comparator.minor.unwrap_or(0),
@@ -121,7 +114,8 @@ impl Requirement {
             req,
             operator,
             complete,
-            prefix,
+            names_minor,
+            caret_bounds_minor,
             lower_bound,
         })
     }
@@ -150,8 +144,26 @@ impl Requirement {
     pub fn render(&self, version: &Version) -> String {
         format!(
             "{}{}.{}.{}",
-            self.prefix, version.major, version.minor, version.patch
+            self.operator_for(version),
+            version.major,
+            version.minor,
+            version.patch
         )
+    }
+
+    fn operator_for(&self, version: &Version) -> &'static str {
+        let stays_in_zero_zero = version.major == 0 && version.minor == 0;
+
+        match self.operator {
+            Operator::Wildcard if self.names_minor => Operator::Tilde.as_str(),
+            Operator::Tilde if !self.names_minor => Operator::Caret.as_str(),
+            Operator::Implicit | Operator::Caret
+                if self.caret_bounds_minor && stays_in_zero_zero =>
+            {
+                Operator::Tilde.as_str()
+            }
+            other => other.as_str(),
+        }
     }
 }
 
@@ -291,6 +303,29 @@ mod tests {
 
         assert_eq!(complete("~0.0", &avail).as_deref(), Some("~0.0.7"));
         assert_eq!(complete("0.0.*", &avail).as_deref(), Some("~0.0.7"));
+    }
+
+    #[test]
+    fn a_zero_zero_requirement_loses_its_tilde_once_the_target_leaves_zero_zero() {
+        let cases = [
+            ("0.0", "0.0.7", "~0.0.7"),
+            ("^0.0", "0.0.7", "~0.0.7"),
+            ("0.0", "0.1.4", "0.1.4"),
+            ("0.0", "3.1.0", "3.1.0"),
+            ("^0.0", "3.1.0", "^3.1.0"),
+            ("0.1", "3.1.0", "3.1.0"),
+            ("~1.2", "3.1.0", "~3.1.0"),
+            ("=1.2.3", "3.1.0", "=3.1.0"),
+            ("1.*", "3.1.0", "3.1.0"),
+        ];
+
+        for (raw, target, expected) in cases {
+            let rendered = Requirement::parse(raw)
+                .unwrap()
+                .render(&Version::parse(target).unwrap());
+
+            assert_eq!(rendered, expected, "{raw} -> {target}");
+        }
     }
 
     #[test]
