@@ -103,10 +103,6 @@ pub fn flat_copy(files: &[PathBuf], dir: &std::path::Path) -> Vec<(PathBuf, Path
     mapping
 }
 
-pub fn skip(reason: &str) {
-    eprintln!("SKIP: {reason}");
-}
-
 /// Where a corpus sweep writes the inputs it failed on.
 ///
 /// A sweep reads whatever the developer's registry happens to hold, so a

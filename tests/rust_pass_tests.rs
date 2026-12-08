@@ -1,7 +1,9 @@
+#[path = "support/isolation.rs"]
+mod isolation;
 #[path = "support/toolchain.rs"]
 mod toolchain;
 
-use std::{fs, path::Path, sync::OnceLock};
+use std::fs;
 
 use assert_cmd::Command;
 use tempfile::{TempDir, tempdir};
@@ -25,16 +27,8 @@ const PARAGRAPHED: &str = "fn main() {
 }
 ";
 
-fn cache_dir() -> &'static Path {
-    static DIR: OnceLock<TempDir> = OnceLock::new();
-    DIR.get_or_init(|| tempdir().unwrap()).path()
-}
-
 fn formatter() -> Command {
-    let mut cmd = Command::cargo_bin("rust-formatter").unwrap();
-
-    cmd.env("RUST_FORMATTER_CACHE_DIR", cache_dir());
-    cmd
+    isolation::formatter()
 }
 
 fn loose_file(contents: &str) -> (TempDir, std::path::PathBuf) {

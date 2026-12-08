@@ -1,5 +1,5 @@
-#[path = "support/toolchain.rs"]
-mod toolchain;
+#[path = "support/isolation.rs"]
+mod isolation;
 
 use std::{
     fmt::Write as _,
@@ -13,7 +13,6 @@ use std::{
 
 use assert_cmd::Command;
 use tempfile::{TempDir, tempdir};
-use toolchain::{needs_nightly, nightly_available};
 
 use self::mock_registry::{MockRegistry, Reply, Request, index_jsonl, index_lines};
 
@@ -98,26 +97,22 @@ impl Fixture {
         let mut cmd = formatter();
 
         cmd.env("RUST_FORMATTER_CRATES_IO_URL", self.registry.base_url())
-            .env("RUST_FORMATTER_REGISTRY_CACHE_DIR", self.cache.path())
-            .env_remove("CARGO_NET_OFFLINE")
-            .env_remove("CARGO_HTTP_PROXY")
-            .env_remove("HTTPS_PROXY")
-            .env_remove("ALL_PROXY");
+            .env("RUST_FORMATTER_REGISTRY_CACHE_DIR", self.cache.path());
         cmd
     }
 
     fn run(&self) -> Command {
         let mut cmd = self.command();
 
-        cmd.arg("--full-versions").arg(self.path());
+        cmd.arg("--toml-only")
+            .arg("--full-versions")
+            .arg(self.path());
         cmd
     }
 }
 
 #[test]
 fn full_versions_completes_partial_requirements() {
-    needs_nightly!();
-
     let fixture = Fixture::with(MANIFEST);
 
     fixture.run().assert().success().code(0);
@@ -137,8 +132,6 @@ fn full_versions_completes_partial_requirements() {
 
 #[test]
 fn operators_are_kept_and_wildcards_completed() {
-    needs_nightly!();
-
     let fixture = Fixture::with(
         "[dependencies]\nclap = \"~4.6\"\nserde = \"=1.0\"\nignore = \"1.*\"\nregex = \"1.2.*\"\n\
          [dev-dependencies]\ntokio = \"1.x\"\n",
@@ -173,8 +166,6 @@ fn operators_are_kept_and_wildcards_completed() {
 
 #[test]
 fn publish_order_does_not_decide_the_pin() {
-    needs_nightly!();
-
     let fixture = Fixture::with("[dependencies]\nserde = \"1\"\n");
     let route = |request: &Request| match request.name.as_str() {
         // The sparse index is written in publish order, so the newest release is
@@ -199,8 +190,6 @@ fn publish_order_does_not_decide_the_pin() {
 
 #[test]
 fn build_metadata_is_dropped_from_a_pin() {
-    needs_nightly!();
-
     let fixture = Fixture::with("[dependencies]\ntoml_edit = \"0.25\"\n");
     let route = |request: &Request| match request.name.as_str() {
         "toml_edit" => Reply::ok(index_jsonl(&[
@@ -222,8 +211,6 @@ fn build_metadata_is_dropped_from_a_pin() {
 
 #[test]
 fn a_leading_underscore_is_a_legal_crate_name() {
-    needs_nightly!();
-
     let fixture = Fixture::with("[dependencies]\n_private = \"1\"\n");
     let route = |request: &Request| match request.name.as_str() {
         "_private" => Reply::ok(index_jsonl(&[("1.0.4", false)])),
@@ -243,8 +230,6 @@ fn a_leading_underscore_is_a_legal_crate_name() {
 
 #[test]
 fn full_versions_check_names_the_version_finding() {
-    needs_nightly!();
-
     let fixture = Fixture::with(MANIFEST);
     let before = fixture.text();
 
@@ -267,8 +252,6 @@ fn full_versions_check_names_the_version_finding() {
 
 #[test]
 fn a_registry_failure_stops_the_run_before_anything_is_written() {
-    needs_nightly!();
-
     let fixture = Fixture::with(MANIFEST);
     let fixture = Fixture {
         registry: MockRegistry::start(|_: &Request| Reply::status(500)),
@@ -288,8 +271,6 @@ fn a_registry_failure_stops_the_run_before_anything_is_written() {
 /// every other crate is still pinned and the Rust half still runs.
 #[test]
 fn an_unknown_crate_is_skipped_and_named() {
-    needs_nightly!();
-
     let fixture = Fixture::with(
         "[package]\nname = \"x\"\nversion = \"0.1.0\"\n\n\
          [dependencies]\nserde = \"1\"\nnot-a-crate = \"3\"\n",
@@ -306,8 +287,6 @@ fn an_unknown_crate_is_skipped_and_named() {
 
 #[test]
 fn a_yanked_only_crate_is_reported_and_allow_yanked_pins_it() {
-    needs_nightly!();
-
     let route = |request: &Request| match request.name.as_str() {
         "serde" => Reply::ok(index_jsonl(&[("1.0.1", true), ("1.0.2", true)])),
         _ => Reply::status(404),
@@ -329,8 +308,6 @@ fn a_yanked_only_crate_is_reported_and_allow_yanked_pins_it() {
 
 #[test]
 fn a_prerelease_only_crate_is_reported() {
-    needs_nightly!();
-
     let route = |request: &Request| match request.name.as_str() {
         "serde" => Reply::ok(index_jsonl(&[("1.0.0-rc.1", false)])),
         _ => Reply::status(404),
@@ -348,8 +325,6 @@ fn a_prerelease_only_crate_is_reported() {
 
 #[test]
 fn a_requirement_that_cannot_be_completed_says_so() {
-    needs_nightly!();
-
     let fixture = Fixture::with(
         "[dependencies]\nany = \"*\"\nranged = { version = \">=1, <2\" }\nbounded = \">=1.0\"\n",
     );
@@ -365,8 +340,6 @@ fn a_requirement_that_cannot_be_completed_says_so() {
 
 #[test]
 fn other_sources_are_left_alone_and_accounted_for() {
-    needs_nightly!();
-
     let fixture = Fixture::with(
         "[package]\nname = \"x\"\nversion = \"0.1.0\"\n\n\
          [dependencies]\n\
@@ -420,8 +393,6 @@ fn other_sources_are_left_alone_and_accounted_for() {
 
 #[test]
 fn a_frozen_dependency_costs_no_request() {
-    needs_nightly!();
-
     let fixture =
         Fixture::with("[dependencies]\n# fmt: off\nserde = \"1\"\n# fmt: on\nclap = \"^4.6\"\n");
 
@@ -434,8 +405,6 @@ fn a_frozen_dependency_costs_no_request() {
 
 #[test]
 fn a_pin_cannot_raise_the_minimum_compiler() {
-    needs_nightly!();
-
     let route = |request: &Request| match request.name.as_str() {
         "serde" => Reply::ok(index_lines(&[
             ("1.0.0", false, Some("1.60")),
@@ -479,8 +448,6 @@ fn a_pin_cannot_raise_the_minimum_compiler() {
 
 #[test]
 fn a_member_inherits_the_workspace_rust_version() {
-    needs_nightly!();
-
     let route = |request: &Request| match request.name.as_str() {
         "serde" => Reply::ok(index_lines(&[
             ("1.0.0", false, Some("1.60")),
@@ -518,8 +485,6 @@ fn a_member_inherits_the_workspace_rust_version() {
 
 #[test]
 fn stdin_inherits_the_workspace_rust_version() {
-    needs_nightly!();
-
     let route = |request: &Request| match request.name.as_str() {
         "serde" => Reply::ok(index_lines(&[
             ("1.0.0", false, Some("1.60")),
@@ -549,6 +514,7 @@ fn stdin_inherits_the_workspace_rust_version() {
 
     let out = fixture
         .command()
+        .arg("--toml-only")
         .arg("--full-versions")
         .arg("--stdin")
         .arg("--stdin-filepath")
@@ -564,6 +530,7 @@ fn stdin_inherits_the_workspace_rust_version() {
 
     let preview = fixture
         .command()
+        .arg("--toml-only")
         .arg("--full-versions")
         .arg("--emit")
         .arg("stdout")
@@ -579,8 +546,6 @@ fn stdin_inherits_the_workspace_rust_version() {
 
 #[test]
 fn upgrade_bumps_a_complete_requirement_only_when_asked() {
-    needs_nightly!();
-
     let route = |request: &Request| match request.name.as_str() {
         "serde" => Reply::ok(index_jsonl(&[
             ("1.0.0", false),
@@ -610,8 +575,6 @@ fn upgrade_bumps_a_complete_requirement_only_when_asked() {
 
 #[test]
 fn upgrade_flags_reach_across_a_major_and_into_a_pin() {
-    needs_nightly!();
-
     let route = |request: &Request| match request.name.as_str() {
         "serde" => Reply::ok(index_jsonl(&[("1.7.3", false), ("2.0.1", false)])),
         "pinned" => Reply::ok(index_jsonl(&[("1.0.0", false), ("1.4.0", false)])),
@@ -638,8 +601,6 @@ fn upgrade_flags_reach_across_a_major_and_into_a_pin() {
 
 #[test]
 fn an_incompatible_upgrade_renders_each_requirement_for_its_target() {
-    needs_nightly!();
-
     let route = |request: &Request| match request.name.as_str() {
         "zeroed" | "careted" | "minor" | "tilded" | "exact" | "wild" => Reply::ok(index_jsonl(&[
             ("0.0.7", false),
@@ -678,8 +639,6 @@ fn an_incompatible_upgrade_renders_each_requirement_for_its_target() {
 
 #[test]
 fn a_plain_run_does_not_call_an_exact_requirement_pinned() {
-    needs_nightly!();
-
     let fixture = Fixture::with("[dependencies]\nserde = \"=1.0.0\"\n");
 
     let output = fixture
@@ -699,8 +658,6 @@ fn a_plain_run_does_not_call_an_exact_requirement_pinned() {
 
 #[test]
 fn an_upgrade_without_the_pinned_flag_still_reports_an_exact_requirement_as_pinned() {
-    needs_nightly!();
-
     let fixture = Fixture::with("[dependencies]\nserde = \"=1.0.0\"\n");
 
     let output = fixture
@@ -717,8 +674,6 @@ fn an_upgrade_without_the_pinned_flag_still_reports_an_exact_requirement_as_pinn
 
 #[test]
 fn the_disk_cache_revalidates_rather_than_refetching() {
-    needs_nightly!();
-
     let bodies = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&bodies);
     let route = move |request: &Request| match request.name.as_str() {
@@ -777,8 +732,6 @@ fn count_files(dir: &Path) -> usize {
 
 #[test]
 fn two_registries_on_one_host_keep_separate_caches() {
-    needs_nightly!();
-
     let first = Fixture::new(serde_route("1.2.3"));
     let second = Fixture::new(serde_route("1.7.0"));
 
@@ -808,8 +761,6 @@ fn two_registries_on_one_host_keep_separate_caches() {
 
 #[test]
 fn an_offline_run_never_reads_another_registrys_cache() {
-    needs_nightly!();
-
     let first = Fixture::new(serde_route("1.2.3"));
     let second = Fixture::new(serde_route("1.7.0"));
 
@@ -832,8 +783,6 @@ fn an_offline_run_never_reads_another_registrys_cache() {
 
 #[test]
 fn a_run_writes_the_registry_cache_unless_told_not_to() {
-    needs_nightly!();
-
     let fixture = Fixture::new(serde_route("1.2.3"));
 
     write_project(fixture.path(), "[dependencies]\nserde = \"1\"\n");
@@ -844,8 +793,6 @@ fn a_run_writes_the_registry_cache_unless_told_not_to() {
 
 #[test]
 fn no_cache_leaves_the_registry_cache_untouched() {
-    needs_nightly!();
-
     let fixture = Fixture::new(serde_route("1.2.3"));
 
     write_project(fixture.path(), "[dependencies]\nserde = \"1\"\n");
@@ -857,8 +804,6 @@ fn no_cache_leaves_the_registry_cache_untouched() {
 
 #[test]
 fn no_cache_does_not_read_the_registry_cache_either() {
-    needs_nightly!();
-
     let fixture = Fixture::new(serde_route("1.2.3"));
 
     write_project(fixture.path(), "[dependencies]\nserde = \"1\"\n");
@@ -873,8 +818,6 @@ fn no_cache_does_not_read_the_registry_cache_either() {
 
 #[test]
 fn check_leaves_the_registry_cache_untouched() {
-    needs_nightly!();
-
     let fixture = Fixture::new(serde_route("1.2.3"));
 
     write_project(fixture.path(), "[dependencies]\nserde = \"1\"\n");
@@ -886,8 +829,6 @@ fn check_leaves_the_registry_cache_untouched() {
 
 #[test]
 fn offline_prefers_the_newest_cargo_copy_over_the_newest_directory() {
-    needs_nightly!();
-
     let temp = tempdir().unwrap();
     let project = temp.path().join("project");
     let cargo_home = temp.path().join("cargo-home");
@@ -920,14 +861,14 @@ fn offline_prefers_the_newest_cargo_copy_over_the_newest_directory() {
     std::thread::sleep(std::time::Duration::from_millis(50));
     place("index.crates.io-zzzzzzzzzzzzzzzz", "1.0.0", 1_000_000);
 
-    Command::cargo_bin("rust-formatter")
-        .unwrap()
+    formatter()
         .env("CARGO_HOME", &cargo_home)
         .env(
             "RUST_FORMATTER_REGISTRY_CACHE_DIR",
             temp.path().join("cache"),
         )
         .env_remove("RUST_FORMATTER_CRATES_IO_URL")
+        .arg("--toml-only")
         .arg("--full-versions")
         .arg("--offline")
         .arg(&project)
@@ -941,8 +882,6 @@ fn offline_prefers_the_newest_cargo_copy_over_the_newest_directory() {
 
 #[test]
 fn a_rate_limited_request_is_retried() {
-    needs_nightly!();
-
     let attempts = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&attempts);
     let route = move |request: &Request| match request.name.as_str() {
@@ -966,8 +905,6 @@ fn a_rate_limited_request_is_retried() {
 
 #[test]
 fn a_redirect_off_the_registry_host_is_refused() {
-    needs_nightly!();
-
     let route = |request: &Request| match request.name.as_str() {
         "serde" => {
             Reply::status(301).with_header("Location", "https://evil.example.com/se/rd/serde")
@@ -989,9 +926,6 @@ fn a_redirect_off_the_registry_host_is_refused() {
 
 #[test]
 fn a_same_host_redirect_is_followed() {
-    needs_nightly!();
-    // The route has to name the server's own address, which is only known once
-    // the listener is bound.
     let base: Arc<OnceLock<String>> = Arc::new(OnceLock::new());
     let seen = Arc::clone(&base);
     let fixture = Fixture::new(move |request: &Request| match request.name.as_str() {
@@ -1016,16 +950,13 @@ fn a_same_host_redirect_is_followed() {
 
 #[test]
 fn full_versions_refuses_a_cleartext_override_to_a_remote_host() {
-    needs_nightly!();
-
     let temp = tempdir().unwrap();
 
     write_project(temp.path(), MANIFEST);
 
     let before = fs::read_to_string(temp.path().join("Cargo.toml")).unwrap();
 
-    let output = Command::cargo_bin("rust-formatter")
-        .unwrap()
+    let output = formatter()
         .env("RUST_FORMATTER_CRATES_IO_URL", "http://192.0.2.1/index")
         .env(
             "RUST_FORMATTER_REGISTRY_CACHE_DIR",
@@ -1033,6 +964,7 @@ fn full_versions_refuses_a_cleartext_override_to_a_remote_host() {
         )
         .env("CARGO_HTTP_TIMEOUT", "2")
         .env("CARGO_NET_RETRY", "0")
+        .arg("--toml-only")
         .arg("--full-versions")
         .arg(temp.path())
         .assert()
@@ -1051,8 +983,6 @@ fn full_versions_refuses_a_cleartext_override_to_a_remote_host() {
 
 #[test]
 fn a_replaced_crates_io_source_refuses_to_pin() {
-    needs_nightly!();
-
     let temp = tempdir().unwrap();
 
     write_project(temp.path(), MANIFEST);
@@ -1069,13 +999,13 @@ fn a_replaced_crates_io_source_refuses_to_pin() {
 
     let before = fs::read_to_string(temp.path().join("Cargo.toml")).unwrap();
 
-    let output = Command::cargo_bin("rust-formatter")
-        .unwrap()
+    let output = formatter()
         .env(
             "RUST_FORMATTER_REGISTRY_CACHE_DIR",
             temp.path().join("cache"),
         )
         .env_remove("RUST_FORMATTER_CRATES_IO_URL")
+        .arg("--toml-only")
         .arg("--full-versions")
         .arg(temp.path())
         .assert()
@@ -1097,12 +1027,11 @@ fn a_replaced_crates_io_source_refuses_to_pin() {
 
 #[test]
 fn a_registry_url_names_the_index_explicitly() {
-    needs_nightly!();
-
     let fixture = Fixture::with("[dependencies]\nserde = \"1\"\n");
 
     fixture
         .command()
+        .arg("--toml-only")
         .arg("--full-versions")
         .arg("--registry-url")
         .arg(fixture.registry.base_url())
@@ -1116,8 +1045,6 @@ fn a_registry_url_names_the_index_explicitly() {
 
 #[test]
 fn offline_reads_the_local_registry_index() {
-    needs_nightly!();
-
     let temp = tempdir().unwrap();
     let project = temp.path().join("project");
 
@@ -1135,14 +1062,14 @@ fn offline_reads_the_local_registry_index() {
     fs::create_dir_all(entry.parent().unwrap()).unwrap();
     fs::write(&entry, cargo_index_cache(&[("1.2.3", false)])).unwrap();
 
-    let output = Command::cargo_bin("rust-formatter")
-        .unwrap()
+    let output = formatter()
         .env("CARGO_HOME", &cargo_home)
         .env(
             "RUST_FORMATTER_REGISTRY_CACHE_DIR",
             temp.path().join("cache"),
         )
         .env_remove("RUST_FORMATTER_CRATES_IO_URL")
+        .arg("--toml-only")
         .arg("--full-versions")
         .arg("--offline")
         .arg(&project)
@@ -1163,8 +1090,6 @@ fn offline_reads_the_local_registry_index() {
 
 #[test]
 fn cargo_net_offline_is_honoured_without_the_flag() {
-    needs_nightly!();
-
     let fixture = Fixture::with("[dependencies]\nserde = \"1\"\n");
 
     fixture
@@ -1179,8 +1104,6 @@ fn cargo_net_offline_is_honoured_without_the_flag() {
 
 #[test]
 fn a_parent_directory_cargo_config_reaches_a_run_inside_a_member() {
-    needs_nightly!();
-
     let fixture = Fixture::new(crates_io_stub);
     let member = fixture.path().join("member");
 
@@ -1200,6 +1123,7 @@ fn a_parent_directory_cargo_config_reaches_a_run_inside_a_member() {
         .command()
         .env("CARGO_HOME", fixture.cache.path().join("cargo-home"))
         .current_dir(&member)
+        .arg("--toml-only")
         .arg("--full-versions")
         .arg(".")
         .assert()
@@ -1213,8 +1137,6 @@ fn a_parent_directory_cargo_config_reaches_a_run_inside_a_member() {
 
 #[test]
 fn only_cargo_dependency_tables_are_resolved() {
-    needs_nightly!();
-
     let fixture = Fixture::with(
         "[package]\nname = \"anchored\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
          [package.metadata.mytool.dependencies]\nmetadata-only = \"1\"\nserde = \"1\"\n\n\
@@ -1260,8 +1182,6 @@ fn only_cargo_dependency_tables_are_resolved() {
 
 #[test]
 fn the_json_envelope_carries_the_version_findings() {
-    needs_nightly!();
-
     let fixture = Fixture::with(MANIFEST);
     let output = fixture
         .run()
@@ -1303,8 +1223,6 @@ fn the_json_envelope_carries_the_version_findings() {
 
 #[test]
 fn full_versions_asks_for_each_crate_exactly_once() {
-    needs_nightly!();
-
     let route = |request: &Request| {
         if request.name.starts_with("dep-") {
             Reply::ok(index_jsonl(&[("0.4.33", false)]))
@@ -1390,8 +1308,7 @@ fn full_versions_leaves_a_plain_toml_buffer_alone() {
 
 #[test]
 fn full_versions_cannot_be_combined_with_rust_only() {
-    Command::cargo_bin("rust-formatter")
-        .unwrap()
+    formatter()
         .args(["--full-versions", "--rust-only"])
         .assert()
         .code(2)
@@ -1406,11 +1323,7 @@ fn the_upgrade_flags_require_their_parents() {
         vec!["--allow-yanked"],
         vec!["--ignore-rust-version"],
     ] {
-        Command::cargo_bin("rust-formatter")
-            .unwrap()
-            .args(&args)
-            .assert()
-            .failure();
+        formatter().args(&args).assert().failure();
     }
 }
 
@@ -1679,15 +1592,5 @@ mod mock_registry {
 }
 
 fn formatter() -> Command {
-    let mut cmd = Command::cargo_bin("rust-formatter").unwrap();
-
-    cmd.env("RUST_FORMATTER_CACHE_DIR", cache_dir());
-    cmd
-}
-
-/// Every suite gets one cache directory of its own, so a run can never read an
-/// answer another test wrote and the developer's real cache is left alone.
-fn cache_dir() -> &'static std::path::Path {
-    static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
-    DIR.get_or_init(|| tempfile::tempdir().unwrap()).path()
+    isolation::formatter()
 }

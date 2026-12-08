@@ -1,3 +1,5 @@
+#[path = "support/isolation.rs"]
+mod isolation;
 #[path = "support/toolchain.rs"]
 mod toolchain;
 
@@ -9,17 +11,7 @@ use tempfile::tempdir;
 use toolchain::{needs_nightly, nightly_available};
 
 fn formatter() -> Command {
-    let mut cmd = Command::cargo_bin("rust-formatter").unwrap();
-
-    cmd.env("RUST_FORMATTER_CACHE_DIR", cache_dir());
-    cmd
-}
-
-/// Every suite gets one cache directory of its own, so a run can never read an
-/// answer another test wrote and the developer's real cache is left alone.
-fn cache_dir() -> &'static std::path::Path {
-    static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
-    DIR.get_or_init(|| tempfile::tempdir().unwrap()).path()
+    isolation::formatter()
 }
 
 fn write_package(dir: &Path, name: &str, edition: &str, lib: &str) {
@@ -293,7 +285,7 @@ fn a_standalone_package_survives_cargo_metadata_failing() {
 #[test]
 fn gitignore_is_respected_inside_a_real_repository() {
     let temp = tempdir().unwrap();
-    let ok = std::process::Command::new("git")
+    let ok = isolation::git()
         .arg("init")
         .arg("--quiet")
         .current_dir(temp.path())
@@ -301,7 +293,7 @@ fn gitignore_is_respected_inside_a_real_repository() {
         .is_ok_and(|status| status.success());
 
     if !ok {
-        eprintln!("SKIP: git is unavailable");
+        toolchain::skip("git is unavailable");
         return;
     }
 
@@ -693,7 +685,7 @@ fn real_rustfmt(toolchain: &str) -> Option<String> {
 #[test]
 fn a_pinned_toolchain_is_asked_for_by_name() {
     let Some(rustfmt) = real_rustfmt("nightly") else {
-        eprintln!("SKIP: no nightly rustfmt");
+        toolchain::skip("no nightly rustfmt");
         return;
     };
     let temp = tempdir().unwrap();
@@ -741,7 +733,7 @@ fn a_pinned_toolchain_is_asked_for_by_name() {
 #[test]
 fn auto_asks_for_nightly_first() {
     let Some(rustfmt) = real_rustfmt("nightly") else {
-        eprintln!("SKIP: no nightly rustfmt");
+        toolchain::skip("no nightly rustfmt");
         return;
     };
     let temp = tempdir().unwrap();
@@ -786,7 +778,7 @@ fn auto_asks_for_nightly_first() {
 #[test]
 fn a_rustfmt_on_path_is_used_without_rustup() {
     let Some(rustfmt) = real_rustfmt("nightly") else {
-        eprintln!("SKIP: no nightly rustfmt");
+        toolchain::skip("no nightly rustfmt");
         return;
     };
     let temp = tempdir().unwrap();
@@ -816,7 +808,7 @@ fn a_rustfmt_on_path_is_used_without_rustup() {
 #[test]
 fn a_rustfmt_without_unstable_features_still_formats() {
     let Some(rustfmt) = real_rustfmt("nightly") else {
-        eprintln!("SKIP: no nightly rustfmt");
+        toolchain::skip("no nightly rustfmt");
         return;
     };
     let temp = tempdir().unwrap();
@@ -1125,16 +1117,7 @@ fn a_project_rustfmt_toml_is_part_of_the_cache_key() {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn with_user_config_dir(cmd: &mut Command, home: &Path, config: &Path) {
-    let real_home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
-    let rustup_home = std::env::var_os("RUSTUP_HOME")
-        .map_or_else(|| real_home.join(".rustup"), std::path::PathBuf::from);
-    let cargo_home = std::env::var_os("CARGO_HOME")
-        .map_or_else(|| real_home.join(".cargo"), std::path::PathBuf::from);
-
-    cmd.env("HOME", home)
-        .env("XDG_CONFIG_HOME", config)
-        .env("RUSTUP_HOME", rustup_home)
-        .env("CARGO_HOME", cargo_home);
+    cmd.env("HOME", home).env("XDG_CONFIG_HOME", config);
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -1247,7 +1230,7 @@ fn a_range_run_is_not_cached_as_a_full_file() {
 #[test]
 fn install_toolchain_runs_the_command_it_would_have_printed() {
     let Some(rustfmt) = real_rustfmt("nightly") else {
-        eprintln!("SKIP: no nightly rustfmt");
+        toolchain::skip("no nightly rustfmt");
         return;
     };
     let temp = tempdir().unwrap();

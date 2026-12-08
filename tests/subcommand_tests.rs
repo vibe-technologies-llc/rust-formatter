@@ -2,7 +2,10 @@
 //! one behaviour change they cost -- a bare `completions` is now a subcommand
 //! rather than a directory of that name.
 
-use std::{fs, path::Path};
+#[path = "support/isolation.rs"]
+mod isolation;
+
+use std::fs;
 
 use assert_cmd::Command;
 use tempfile::tempdir;
@@ -32,24 +35,11 @@ const PAGES: [&str; 7] = [
 ];
 
 fn formatter() -> Command {
-    let mut cmd = Command::cargo_bin("rust-formatter").unwrap();
-
-    cmd.env("RUST_FORMATTER_CACHE_DIR", cache_dir());
-    cmd
+    isolation::formatter()
 }
 
 fn cargo_alias() -> Command {
-    let mut cmd = Command::cargo_bin("cargo-rust-formatter").unwrap();
-
-    cmd.env("RUST_FORMATTER_CACHE_DIR", cache_dir());
-    cmd
-}
-
-/// Every suite gets one cache directory of its own, so a run can never read an
-/// answer another test wrote and the developer's real cache is left alone.
-fn cache_dir() -> &'static Path {
-    static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
-    DIR.get_or_init(|| tempfile::tempdir().unwrap()).path()
+    isolation::subcommand_binary()
 }
 
 fn stdout(assert: &assert_cmd::assert::Assert) -> String {

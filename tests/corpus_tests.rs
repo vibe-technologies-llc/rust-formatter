@@ -303,10 +303,10 @@ fn committed_fixtures_match_their_goldens() {
 fn registry_corpus_is_idempotent_and_lossless() {
     let files = corpus_files();
 
-    if files.is_empty() {
-        corpus::skip("no crate registry found; set RUST_FORMATTER_CORPUS_DIR");
-        return;
-    }
+    assert!(
+        !files.is_empty(),
+        "no crate registry found; set RUST_FORMATTER_CORPUS_DIR"
+    );
 
     let profiles = profiles();
 
@@ -516,10 +516,10 @@ mod the_oracles_can_fail {
 fn check_reports_exactly_what_a_write_would_change() {
     let files = corpus_files();
 
-    if files.is_empty() {
-        corpus::skip("no crate registry found; set RUST_FORMATTER_CORPUS_DIR");
-        return;
-    }
+    assert!(
+        !files.is_empty(),
+        "no crate registry found; set RUST_FORMATTER_CORPUS_DIR"
+    );
 
     let parseable: Vec<PathBuf> = corpus::map_parallel(&files, |path| {
         let source = fs::read_to_string(path).ok()?;
@@ -538,11 +538,11 @@ fn check_reports_exactly_what_a_write_would_change() {
         .collect();
 
     let target = detect_target(temp.path()).expect("temp dir is formattable");
-    // `find_cargo_manifest` walks to the filesystem root uncapped, so a stray
-    // Cargo.toml above the temp dir would silently make this a CargoProject and
-    // test something else entirely.
+
     if !matches!(target, TargetKind::LooseDirectory { .. }) {
-        corpus::skip("temp dir was detected as a Cargo project; set TMPDIR somewhere clean");
+        support::toolchain::skip(
+            "temp dir was detected as a Cargo project; set TMPDIR somewhere clean",
+        );
         return;
     }
 

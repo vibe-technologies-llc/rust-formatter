@@ -7,6 +7,11 @@
 //! actually be installed and delivers a save, and that a watch which can never
 //! start says so and exits.
 
+#[path = "support/isolation.rs"]
+mod isolation;
+#[path = "support/toolchain.rs"]
+mod toolchain;
+
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -14,7 +19,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use assert_cmd::Command;
 use tempfile::tempdir;
 
 /// Long enough that a loaded machine is not mistaken for a broken watcher.
@@ -34,7 +38,7 @@ fn watcher_available() -> bool {
 macro_rules! needs_watcher {
     () => {
         if !watcher_available() {
-            eprintln!("SKIP: no filesystem watcher is available");
+            toolchain::skip("no filesystem watcher is available");
             return;
         }
     };
@@ -52,7 +56,7 @@ impl Drop for Watcher {
 }
 
 fn spawn(dir: &Path, cache: &Path) -> Watcher {
-    let child = process::Command::new(assert_cmd::cargo::cargo_bin("rust-formatter"))
+    let child = isolation::binary("rust-formatter")
         .args(["--watch", "--toml-only", "-q"])
         .arg(dir)
         .env("RUST_FORMATTER_CACHE_DIR", cache)
@@ -127,7 +131,7 @@ fn an_excluded_save_is_left_alone() {
 
     fs::create_dir_all(generated.parent().unwrap()).unwrap();
 
-    let child = process::Command::new(assert_cmd::cargo::cargo_bin("rust-formatter"))
+    let child = isolation::binary("rust-formatter")
         .args(["--watch", "--toml-only", "-q", "--exclude", "gen/**"])
         .arg(dir.path())
         .env("RUST_FORMATTER_CACHE_DIR", cache.path())
@@ -162,9 +166,7 @@ fn a_missing_path_exits_two() {
     let dir = tempdir().unwrap();
     let missing = dir.path().join("nowhere");
 
-    let assert = Command::cargo_bin("rust-formatter")
-        .unwrap()
-        .env("RUST_FORMATTER_CACHE_DIR", dir.path())
+    let assert = isolation::formatter()
         .arg("--watch")
         .arg(&missing)
         .assert()

@@ -1,12 +1,9 @@
-//! The git hook installer.
-//!
-//! Every git and formatter invocation here runs with the developer's own git
-//! configuration switched off. A global `core.hooksPath` would otherwise fail
-//! every hooks-directory assertion, and a global `commit.gpgsign` would fail
-//! the two tests that make a commit -- neither of which says anything about
-//! the code under test.
+#[path = "support/isolation.rs"]
+mod isolation;
+#[path = "support/toolchain.rs"]
+mod toolchain;
 
-use std::{fs, path::Path, process};
+use std::{env, fs, path::Path, process};
 
 use assert_cmd::Command;
 use tempfile::TempDir;
@@ -46,45 +43,12 @@ impl Repo {
 
     /// `None` when git could not be run at all, or reported a failure.
     fn git(&self, args: &[&str]) -> Option<String> {
-        let output = self.git_in(self.path(), args)?;
+        let output = git_command(self.path(), args).output().ok()?;
         output.status.success().then(|| stdout(&output))
     }
 
-    fn git_in(&self, cwd: &Path, args: &[&str]) -> Option<process::Output> {
-        let mut command = process::Command::new("git");
-
-        self.isolate(&mut command);
-        command.current_dir(cwd).args(args).output().ok()
-    }
-
-    /// The environment both git and the formatter are given.
-    fn isolate(&self, command: &mut process::Command) {
-        let nowhere = self.path().join("no-such-config");
-
-        command
-            .env("HOME", self.path())
-            .env("XDG_CONFIG_HOME", self.path().join("xdg"))
-            .env("GIT_CONFIG_GLOBAL", &nowhere)
-            .env("GIT_CONFIG_SYSTEM", &nowhere)
-            .env("GIT_CONFIG_NOSYSTEM", "1");
-    }
-
     fn formatter(&self) -> Command {
-        self.formatter_in(self.path())
-    }
-
-    fn formatter_in(&self, cwd: &Path) -> Command {
-        let mut cmd = Command::cargo_bin("rust-formatter").unwrap();
-        let nowhere = self.path().join("no-such-config");
-
-        cmd.current_dir(cwd)
-            .env("HOME", self.path())
-            .env("XDG_CONFIG_HOME", self.path().join("xdg"))
-            .env("GIT_CONFIG_GLOBAL", &nowhere)
-            .env("GIT_CONFIG_SYSTEM", &nowhere)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("RUST_FORMATTER_CACHE_DIR", self.path().join("cache"));
-        cmd
+        formatter_in(self.path())
     }
 
     fn hook(&self) -> std::path::PathBuf {
@@ -101,6 +65,20 @@ impl Repo {
     }
 }
 
+fn git_command(cwd: &Path, args: &[&str]) -> process::Command {
+    let mut command = isolation::git();
+
+    command.current_dir(cwd).args(args);
+    command
+}
+
+fn formatter_in(cwd: &Path) -> Command {
+    let mut cmd = isolation::formatter();
+
+    cmd.current_dir(cwd);
+    cmd
+}
+
 fn stdout(output: &process::Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
@@ -111,7 +89,7 @@ macro_rules! repo {
         match Repo::new() {
             Some(repo) => repo,
             None => {
-                eprintln!("SKIP: git is unavailable");
+                toolchain::skip("git is unavailable");
                 return;
             }
         }
@@ -388,15 +366,14 @@ fn a_subdirectory_resolves_the_same_hooks_directory() {
 
     fs::create_dir_all(&nested).unwrap();
 
-    repo.formatter_in(&nested)
+    formatter_in(&nested)
         .args(["hook", "install"])
         .assert()
         .success();
 
     assert!(fs::read_to_string(repo.hook()).unwrap().contains(MARKER));
 
-    let assert = repo
-        .formatter_in(&nested)
+    let assert = formatter_in(&nested)
         .args(["hook", "status"])
         .assert()
         .success();
@@ -413,7 +390,7 @@ fn a_linked_worktree_shares_the_hooks_directory() {
 
     fs::write(repo.path().join("a.toml"), "a = 1\n").unwrap();
     if repo.git(&["add", "a.toml"]).is_none() || repo.git(&["commit", "-qm", "one"]).is_none() {
-        eprintln!("SKIP: git could not make a commit");
+        toolchain::skip("git could not make a commit");
         return;
     }
 
@@ -423,11 +400,11 @@ fn a_linked_worktree_shares_the_hooks_directory() {
         .git(&["worktree", "add", "--quiet", "linked"])
         .is_none()
     {
-        eprintln!("SKIP: git worktree is unavailable");
+        toolchain::skip("git worktree is unavailable");
         return;
     }
 
-    repo.formatter_in(&tree)
+    formatter_in(&tree)
         .args(["hook", "install"])
         .assert()
         .success();
@@ -441,11 +418,10 @@ fn a_linked_worktree_shares_the_hooks_directory() {
 
 #[test]
 fn outside_a_repository_it_says_so() {
-    let repo = repo!();
+    let _repo = repo!();
     let outside = tempfile::tempdir().unwrap();
 
-    let assert = repo
-        .formatter_in(outside.path())
+    let assert = formatter_in(outside.path())
         .args(["hook", "status"])
         .assert()
         .failure()
@@ -459,6 +435,18 @@ fn outside_a_repository_it_says_so() {
 /// carries formatted bytes. TOML only, so no rustfmt is needed -- and
 /// `rust-formatter` is deliberately *not* on the hook's PATH, so this also
 /// proves the recorded fallback path works.
+fn link_from_path(name: &str, dir: &Path) {
+    let found = env::split_paths(&env::var_os("PATH").unwrap())
+        .map(|directory| directory.join(name))
+        .find(|candidate| candidate.is_file())
+        .unwrap_or_else(|| panic!("{name} is not on PATH"));
+
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&found, dir.join(name)).unwrap();
+    #[cfg(not(unix))]
+    fs::copy(&found, dir.join(name)).unwrap();
+}
+
 #[test]
 fn the_installed_hook_formats_the_commit() {
     let repo = repo!();
@@ -470,12 +458,17 @@ fn the_installed_hook_formats_the_commit() {
 
     fs::write(repo.path().join("a.toml"), "foo={path=\"x\"}\n").unwrap();
     if repo.git(&["add", "a.toml"]).is_none() {
-        eprintln!("SKIP: git could not stage");
+        toolchain::skip("git could not stage");
         return;
     }
 
-    let output = repo
-        .git_in(repo.path(), &["commit", "-qm", "formatted"])
+    let bin = tempfile::tempdir().unwrap();
+
+    link_from_path("git", bin.path());
+
+    let output = git_command(repo.path(), &["commit", "-qm", "formatted"])
+        .env("PATH", bin.path())
+        .output()
         .unwrap();
 
     assert!(
@@ -506,12 +499,17 @@ fn the_checking_hook_aborts_the_commit() {
 
     fs::write(repo.path().join("a.toml"), unformatted).unwrap();
     if repo.git(&["add", "a.toml"]).is_none() {
-        eprintln!("SKIP: git could not stage");
+        toolchain::skip("git could not stage");
         return;
     }
 
-    let output = repo
-        .git_in(repo.path(), &["commit", "-qm", "refused"])
+    let bin = tempfile::tempdir().unwrap();
+
+    link_from_path("git", bin.path());
+
+    let output = git_command(repo.path(), &["commit", "-qm", "refused"])
+        .env("PATH", bin.path())
+        .output()
         .unwrap();
 
     assert!(

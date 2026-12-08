@@ -7,6 +7,7 @@ pub mod corpus;
 pub mod directives;
 pub mod generator;
 pub mod golden;
+pub mod isolation;
 pub mod rust_comments;
 pub mod snippets;
 pub mod spellings;

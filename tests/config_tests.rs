@@ -1,3 +1,5 @@
+#[path = "support/isolation.rs"]
+mod isolation;
 #[path = "support/toolchain.rs"]
 mod toolchain;
 
@@ -8,10 +10,7 @@ use tempfile::{TempDir, tempdir};
 use toolchain::{needs_nightly, nightly_available};
 
 fn formatter() -> Command {
-    let mut cmd = Command::cargo_bin("rust-formatter").unwrap();
-
-    cmd.env("RUST_FORMATTER_CACHE_DIR", cache_dir());
-    cmd
+    isolation::formatter()
 }
 
 /// Every suite gets one cache directory of its own, so a run can never read an
@@ -1068,7 +1067,7 @@ impl Layered {
 
     fn command(&self, run: &[&str]) -> std::process::Output {
         let home = self.home.path();
-        let mut cmd = Command::cargo_bin("rust-formatter").unwrap();
+        let mut cmd = formatter();
 
         cmd.env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())

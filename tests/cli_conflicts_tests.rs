@@ -1,24 +1,16 @@
+#[path = "support/isolation.rs"]
+mod isolation;
 #[path = "support/toolchain.rs"]
 mod toolchain;
 
-use std::{fs, path::Path};
+use std::fs;
 
 use assert_cmd::Command;
 use tempfile::tempdir;
 use toolchain::{needs_nightly, nightly_available};
 
 fn formatter() -> Command {
-    let mut cmd = Command::cargo_bin("rust-formatter").unwrap();
-
-    cmd.env("RUST_FORMATTER_CACHE_DIR", cache_dir());
-    cmd
-}
-
-/// Every suite gets one cache directory of its own, so a run can never read an
-/// answer another test wrote and the developer's real cache is left alone.
-fn cache_dir() -> &'static Path {
-    static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
-    DIR.get_or_init(|| tempfile::tempdir().unwrap()).path()
+    isolation::formatter()
 }
 
 /// The exit-code half of `validate`. The rules themselves are asserted against

@@ -5,6 +5,8 @@
 # `fuzz` needs cargo-fuzz and a nightly toolchain; both say so if they are
 # missing.
 
+export RUST_FORMATTER_REQUIRE_TOOLCHAINS := "1"
+
 corpus_tmp := env("XDG_CACHE_HOME", env("HOME") / ".cache") / "rust-formatter-corpus"
 
 default:

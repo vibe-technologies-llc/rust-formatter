@@ -1,3 +1,5 @@
+#[path = "support/isolation.rs"]
+mod isolation;
 #[path = "support/toolchain.rs"]
 mod toolchain;
 
@@ -13,17 +15,7 @@ use tempfile::tempdir;
 use toolchain::{needs_nightly, nightly_available};
 
 fn formatter() -> Command {
-    let mut cmd = Command::cargo_bin("rust-formatter").unwrap();
-
-    cmd.env("RUST_FORMATTER_CACHE_DIR", cache_dir());
-    cmd
-}
-
-/// Every suite gets one cache directory of its own, so a run can never read an
-/// answer another test wrote and the developer's real cache is left alone.
-fn cache_dir() -> &'static std::path::Path {
-    static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
-    DIR.get_or_init(|| tempfile::tempdir().unwrap()).path()
+    isolation::formatter()
 }
 
 const DIRTY: &str = "foo={path=\"x\"}\n";
@@ -41,10 +33,9 @@ fn read(path: &Path) -> String {
     fs::read_to_string(path).unwrap()
 }
 
-/// Sets up a repository with one commit, or reports why it could not.
 fn git_repo(dir: &Path) -> bool {
     let git = |args: &[&str]| {
-        StdCommand::new("git")
+        isolation::git()
             .args(args)
             .current_dir(dir)
             .status()
@@ -52,28 +43,28 @@ fn git_repo(dir: &Path) -> bool {
     };
 
     if !git(&["init", "--quiet", "."]) {
-        eprintln!("SKIP: git is unavailable");
+        toolchain::skip("git is unavailable");
         return false;
     }
     git(&["config", "user.email", "test@example.invalid"]);
     git(&["config", "user.name", "test"]);
     write(&dir.join("seed.txt"), "seed\n");
-    git(&["add", "-A"])
-        && git(&[
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "commit",
-            "--quiet",
-            "-m",
-            "seed",
-        ])
+
+    assert!(git(&["add", "-A"]), "git add failed");
+    assert!(
+        isolation::quiet_git()
+            .args(["commit", "--quiet", "-m", "seed"])
+            .current_dir(dir)
+            .status()
+            .is_ok_and(|status| status.success()),
+        "git commit failed"
+    );
+    true
 }
 
 fn git(dir: &Path, args: &[&str]) {
     assert!(
-        StdCommand::new("git")
+        isolation::git()
             .args(args)
             .current_dir(dir)
             .status()
@@ -446,14 +437,14 @@ fn staged_check_says_it_checked_the_staged_content_of_a_drifted_path() {
 #[test]
 fn staged_works_before_the_first_commit() {
     let temp = tempdir().unwrap();
-    let git_init = StdCommand::new("git")
+    let git_init = isolation::git()
         .args(["init", "--quiet", "."])
         .current_dir(temp.path())
         .status()
         .is_ok_and(|status| status.success());
 
     if !git_init {
-        eprintln!("SKIP: git is unavailable");
+        toolchain::skip("git is unavailable");
         return;
     }
     git(
@@ -496,7 +487,7 @@ fn staged_reports_a_git_failure_rather_than_widening() {
 
     git(temp.path(), &["add", "staged.toml"]);
 
-    let blob = StdCommand::new("git")
+    let blob = isolation::git()
         .args(["hash-object", "-w", "seed.txt"])
         .current_dir(temp.path())
         .output()
@@ -532,7 +523,7 @@ fn staged_never_touches_the_index() {
     write(&temp.path().join("indexed.toml"), DIRTY);
     git(temp.path(), &["add", "indexed.toml"]);
 
-    let before = StdCommand::new("git")
+    let before = isolation::git()
         .args(["diff", "--cached", "--name-only"])
         .current_dir(temp.path())
         .output()
@@ -544,7 +535,7 @@ fn staged_never_touches_the_index() {
         .assert()
         .success();
 
-    let staged_blob = StdCommand::new("git")
+    let staged_blob = isolation::git()
         .args(["show", ":indexed.toml"])
         .current_dir(temp.path())
         .output()
@@ -555,7 +546,7 @@ fn staged_never_touches_the_index() {
 }
 
 fn show(dir: &Path, spec: &str) -> String {
-    let output = StdCommand::new("git")
+    let output = isolation::git()
         .args(["show", spec])
         .current_dir(dir)
         .output()
@@ -606,7 +597,6 @@ fn restage_formats_a_partially_staged_path_in_the_index_and_leaves_its_working_c
 
     formatter()
         .current_dir(temp.path())
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .args(["--staged", "--restage"])
         .assert()
         .success()
@@ -623,7 +613,7 @@ fn restage_formats_a_partially_staged_path_in_the_index_and_leaves_its_working_c
 }
 
 fn isolated_git(dir: &Path, args: &[&str]) {
-    let status = StdCommand::new("git")
+    let status = isolation::git()
         .args([
             "-c",
             "commit.gpgsign=false",
@@ -632,7 +622,6 @@ fn isolated_git(dir: &Path, args: &[&str]) {
         ])
         .args(args)
         .current_dir(dir)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .status()
         .unwrap();
 
@@ -642,7 +631,6 @@ fn isolated_git(dir: &Path, args: &[&str]) {
 fn staged_check(dir: &Path) -> assert_cmd::assert::Assert {
     formatter()
         .current_dir(dir)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .args(["--staged", "--check"])
         .assert()
 }
@@ -706,7 +694,6 @@ fn staged_list_different_names_a_dirty_blob_whose_working_copy_was_fixed() {
 
     formatter()
         .current_dir(temp.path())
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .args(["--staged", "--list-different"])
         .assert()
         .failure()
@@ -729,15 +716,13 @@ fn restage_formats_a_dirty_blob_whose_working_copy_was_fixed() {
 
     formatter()
         .current_dir(temp.path())
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .args(["--staged", "--restage"])
         .assert()
         .success();
 
-    let unstaged = StdCommand::new("git")
+    let unstaged = isolation::git()
         .args(["diff", "--name-only"])
         .current_dir(temp.path())
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .output()
         .unwrap();
 
@@ -763,15 +748,13 @@ fn restage_keeps_the_executable_bit_of_a_drifted_blob() {
 
     formatter()
         .current_dir(temp.path())
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .args(["--staged", "--restage"])
         .assert()
         .success();
 
-    let staged = StdCommand::new("git")
+    let staged = isolation::git()
         .args(["ls-files", "--stage", "tool.toml"])
         .current_dir(temp.path())
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .output()
         .unwrap();
 
@@ -809,7 +792,6 @@ fn a_drifted_path_under_a_line_ending_conversion_is_refused() {
 
     let json = formatter()
         .current_dir(temp.path())
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .args(["--staged", "--check", "--message-format", "json"])
         .output()
         .unwrap();
@@ -868,7 +850,7 @@ fn restage_reaches_the_index_of_each_submodule() {
         return;
     }
 
-    let added = StdCommand::new("git")
+    let added = isolation::git()
         .args([
             "-c",
             "protocol.file.allow=always",
@@ -882,10 +864,8 @@ fn restage_reaches_the_index_of_each_submodule() {
         .status()
         .unwrap();
 
-    if !added.success() {
-        eprintln!("SKIP: this git refuses a local submodule");
-        return;
-    }
+    assert!(added.success(), "git submodule add failed");
+
     git(&outer, &["commit", "--quiet", "-m", "add submodule"]);
 
     let nested = write(&outer.join("sub/nested.toml"), DIRTY);
@@ -926,7 +906,7 @@ fn a_submodule_uses_its_own_index_when_the_hook_names_the_superproject_index() {
         return;
     }
 
-    let added = StdCommand::new("git")
+    let added = isolation::git()
         .args([
             "-c",
             "protocol.file.allow=always",
@@ -940,10 +920,8 @@ fn a_submodule_uses_its_own_index_when_the_hook_names_the_superproject_index() {
         .status()
         .unwrap();
 
-    if !added.success() {
-        eprintln!("SKIP: this git refuses a local submodule");
-        return;
-    }
+    assert!(added.success(), "git submodule add failed");
+
     git(&outer, &["commit", "--quiet", "-m", "add submodule"]);
 
     let submodule = outer.join("sub");
@@ -981,7 +959,7 @@ fn a_submodule_uses_its_own_index_when_the_hook_names_the_superproject_index() {
     assert_eq!(show(&submodule, ":staged.toml"), CLEAN);
     assert_eq!(show(&outer, ":shadow.toml"), CLEAN);
     assert!(
-        !StdCommand::new("git")
+        !isolation::git()
             .args(["cat-file", "-e", ":staged.toml"])
             .current_dir(&outer)
             .status()
@@ -1080,7 +1058,7 @@ fn a_missing_merge_base_is_reported_rather_than_assumed() {
         return;
     }
 
-    let first = StdCommand::new("git")
+    let first = isolation::git()
         .args(["rev-parse", "HEAD"])
         .current_dir(temp.path())
         .output()
@@ -1112,7 +1090,7 @@ fn list_files_warns_about_a_missing_merge_base_like_a_listing_does() {
         return;
     }
 
-    let first = StdCommand::new("git")
+    let first = isolation::git()
         .args(["rev-parse", "HEAD"])
         .current_dir(temp.path())
         .output()

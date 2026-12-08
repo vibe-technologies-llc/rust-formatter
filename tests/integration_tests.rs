@@ -1,3 +1,5 @@
+#[path = "support/isolation.rs"]
+mod isolation;
 #[path = "support/toolchain.rs"]
 mod toolchain;
 
@@ -1329,8 +1331,7 @@ fn test_fail_fast_stops_after_first_bad_toml() {
         .stderr(predicates::str::contains("a.toml"))
         .stderr(predicates::str::contains("b.toml"));
 
-    let fail_fast = Command::cargo_bin("rust-formatter")
-        .unwrap()
+    let fail_fast = formatter()
         .args(["--fail-fast", "-j", "1"])
         .arg(temp.path())
         .output()
@@ -1361,12 +1362,7 @@ fn test_fail_fast_does_not_cost_parallelism() {
     }
 
     let count = |args: &[&str]| {
-        let out = Command::cargo_bin("rust-formatter")
-            .unwrap()
-            .args(args)
-            .arg(temp.path())
-            .output()
-            .unwrap();
+        let out = formatter().args(args).arg(temp.path()).output().unwrap();
 
         assert_eq!(out.status.code(), Some(2));
         String::from_utf8_lossy(&out.stderr)
@@ -1394,12 +1390,7 @@ fn test_fail_fast_reaches_the_rust_half() {
     }
 
     let count = |args: &[&str]| {
-        let out = Command::cargo_bin("rust-formatter")
-            .unwrap()
-            .args(args)
-            .arg(temp.path())
-            .output()
-            .unwrap();
+        let out = formatter().args(args).arg(temp.path()).output().unwrap();
 
         assert_eq!(out.status.code(), Some(2));
         String::from_utf8_lossy(&out.stderr)
@@ -1666,8 +1657,7 @@ fn test_a_stable_toolchain_formats_and_says_so() {
     )
     .unwrap();
 
-    Command::cargo_bin("rust-formatter")
-        .unwrap()
+    formatter()
         .args(["--toolchain", "stable"])
         .arg(&file)
         .assert()
@@ -1698,8 +1688,7 @@ fn test_check_agrees_between_stable_and_nightly() {
     .unwrap();
 
     let of = |toolchain: &str| {
-        let assert = Command::cargo_bin("rust-formatter")
-            .unwrap()
+        let assert = formatter()
             .args(["--check", "--toolchain", toolchain])
             .arg(&file)
             .assert()
@@ -1723,8 +1712,7 @@ fn test_range_names_the_toolchain_it_needs() {
 
     fs::write(&file, "fn  main(){}\n").unwrap();
 
-    Command::cargo_bin("rust-formatter")
-        .unwrap()
+    formatter()
         .args(["--toolchain", "stable", "--range", "1:1"])
         .arg(&file)
         .assert()
@@ -1755,8 +1743,7 @@ fn test_unreadable_toml_is_reported_without_stopping_the_run() {
 
     let _guard = Restore(locked);
 
-    Command::cargo_bin("rust-formatter")
-        .unwrap()
+    formatter()
         .arg("--check")
         .arg(temp.path())
         .assert()
@@ -1765,8 +1752,7 @@ fn test_unreadable_toml_is_reported_without_stopping_the_run() {
         .stderr(predicates::str::contains("locked.toml"))
         .stdout(predicates::str::contains("dirty.toml"));
 
-    Command::cargo_bin("rust-formatter")
-        .unwrap()
+    formatter()
         .arg(temp.path())
         .assert()
         .failure()
@@ -1785,8 +1771,7 @@ fn test_non_utf8_toml_is_reported_without_stopping_the_run() {
     fs::write(&broken, [0xff, 0xfe, b'\n']).unwrap();
     fs::write(&dirty, "b=2\n").unwrap();
 
-    Command::cargo_bin("rust-formatter")
-        .unwrap()
+    formatter()
         .arg(temp.path())
         .assert()
         .failure()
@@ -1826,19 +1811,14 @@ fn a_write_run_leaves_a_tree_its_own_check_accepts() {
     )
     .unwrap();
 
-    Command::cargo_bin("rust-formatter")
-        .unwrap()
-        .arg(project)
-        .assert()
-        .success();
+    formatter().arg(project).assert().success();
 
     assert_eq!(
         fs::read_to_string(&lib).unwrap(),
         "// foo\nuse a::{b, c, d};\n\npub fn f() {}\n"
     );
 
-    Command::cargo_bin("rust-formatter")
-        .unwrap()
+    formatter()
         .arg("--check")
         .arg(project)
         .assert()
@@ -1859,8 +1839,7 @@ fn a_rust_parse_error_is_a_tool_error_in_every_mode() {
     fs::write(project.join("src").join("lib.rs"), "fn broken( {\n").unwrap();
 
     for args in [vec!["--check"], vec![], vec!["--check", "--list-different"]] {
-        Command::cargo_bin("rust-formatter")
-            .unwrap()
+        formatter()
             .args(&args)
             .arg(project)
             .assert()
@@ -1898,8 +1877,7 @@ fn toml_only_honours_the_same_workspace_scope_as_a_full_run() {
         fs::write(dir.join("src").join("lib.rs"), "pub fn f() {}\n").unwrap();
     }
 
-    let listed = Command::cargo_bin("rust-formatter")
-        .unwrap()
+    let listed = formatter()
         .args(["--list-files", "--toml-only"])
         .arg(root)
         .assert()
@@ -1912,12 +1890,7 @@ fn toml_only_honours_the_same_workspace_scope_as_a_full_run() {
     assert!(listed.contains("member"), "{listed}");
     assert!(!listed.contains("excluded"), "{listed}");
 
-    Command::cargo_bin("rust-formatter")
-        .unwrap()
-        .arg("--toml-only")
-        .arg(root)
-        .assert()
-        .success();
+    formatter().arg("--toml-only").arg(root).assert().success();
 
     assert!(
         fs::read_to_string(root.join("member/Cargo.toml"))
@@ -1949,11 +1922,7 @@ fn a_symlinked_toml_is_formatted_through_the_link() {
     fs::write(&real, "foo={path=\"x\"}\n").unwrap();
     std::os::unix::fs::symlink(&real, &link).unwrap();
 
-    Command::cargo_bin("rust-formatter")
-        .unwrap()
-        .arg(&link)
-        .assert()
-        .success();
+    formatter().arg(&link).assert().success();
 
     assert!(
         fs::symlink_metadata(&link)
@@ -1968,11 +1937,7 @@ fn a_symlinked_toml_is_formatted_through_the_link() {
     let local = tree.join("local.toml");
 
     fs::write(&local, "foo={path=\"x\"}\n").unwrap();
-    Command::cargo_bin("rust-formatter")
-        .unwrap()
-        .arg(&tree)
-        .assert()
-        .success();
+    formatter().arg(&tree).assert().success();
 
     assert!(
         fs::symlink_metadata(&link)
@@ -1998,8 +1963,7 @@ fn fail_fast_still_reports_what_it_wrote() {
     // `-j 1` is what makes the order the assertion depends on: the queue is
     // drained in path order, so the good file is formatted before the bad one
     // stops the run.
-    let out = Command::cargo_bin("rust-formatter")
-        .unwrap()
+    let out = formatter()
         .args(["--fail-fast", "-j", "1", "--message-format", "json"])
         .arg(temp.path())
         .assert()
@@ -2020,17 +1984,7 @@ fn fail_fast_still_reports_what_it_wrote() {
 }
 
 fn formatter() -> Command {
-    let mut cmd = Command::cargo_bin("rust-formatter").unwrap();
-
-    cmd.env("RUST_FORMATTER_CACHE_DIR", cache_dir());
-    cmd
-}
-
-/// Every suite gets one cache directory of its own, so a run can never read an
-/// answer another test wrote and the developer's real cache is left alone.
-fn cache_dir() -> &'static std::path::Path {
-    static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
-    DIR.get_or_init(|| tempfile::tempdir().unwrap()).path()
+    isolation::formatter()
 }
 
 /// A `rustfmt.toml` is the one place rustfmt's unstable options do not apply on
@@ -2309,7 +2263,7 @@ fn a_failed_write_still_formats_and_reports_the_rest_of_the_chunk() {
         let _guard = Restore(locked_dir.clone());
 
         if fs::write(locked_dir.join("probe"), "").is_ok() {
-            eprintln!("SKIP: directory permissions are not enforced for this user");
+            toolchain::skip("directory permissions are not enforced for this user");
             return;
         }
 
@@ -2602,7 +2556,7 @@ fn a_read_only_file_is_refused_and_the_rest_still_written() {
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o444)).unwrap();
 
     if fs::OpenOptions::new().write(true).open(&locked).is_ok() {
-        eprintln!("SKIP: file permissions are not enforced for this user");
+        toolchain::skip("file permissions are not enforced for this user");
         return;
     }
 
@@ -2895,7 +2849,7 @@ fn an_unreadable_rust_file_is_an_error_under_check_in_json() {
     let _guard = Restore(locked.clone());
 
     if fs::read(&locked).is_ok() {
-        eprintln!("SKIP: file permissions are not enforced for this user");
+        toolchain::skip("file permissions are not enforced for this user");
         return;
     }
 

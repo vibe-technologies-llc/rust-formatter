@@ -9,6 +9,7 @@ use crate::{
     error::{Error, Result},
 };
 
+const REQUIRE_SWITCH: &str = "RUST_FORMATTER_REQUIRE_TOOLCHAINS";
 const FAILING_TOOLS: [&str; 2] = ["rustup", "rustfmt"];
 const SYSTEM_PATH: [&str; 2] = ["/usr/bin", "/bin"];
 const TEST_THREADS: &str = "8";
@@ -65,6 +66,7 @@ pub fn run() -> Result<ExitCode> {
                 .args(["--test-threads", TEST_THREADS])
                 .current_dir(root)
                 .env_remove("RUSTFMT")
+                .env_remove(REQUIRE_SWITCH)
                 .env("PATH", &search_path)
                 .envs(binaries.iter().map(|(name, path)| (name, path))),
         )?;

@@ -6,7 +6,7 @@ use std::{
 
 /// Whether this run regenerates goldens instead of asserting them.
 pub fn updating() -> bool {
-    env::var_os("UPDATE_EXPECT").is_some_and(|value| value != "0")
+    env::var_os("UPDATE_EXPECT").is_some_and(|value| value == "1" || value == "true")
 }
 
 /// Compares `actual` with the golden at `path`, or writes it under

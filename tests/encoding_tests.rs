@@ -150,7 +150,7 @@ fn encoding_fixtures_match_their_goldens() {
 
     for (stem, bytes) in fixtures() {
         let Some(written) = format_bytes(&bytes, true) else {
-            eprintln!("SKIP: temp dir was detected as a Cargo project");
+            support::toolchain::skip("temp dir was detected as a Cargo project");
             return;
         };
         let expected = root.join(format!("{stem}.out"));
@@ -180,7 +180,7 @@ fn encoding_fixtures_match_their_goldens() {
 fn encoding_is_a_byte_level_fixed_point() {
     for (stem, bytes) in fixtures() {
         let Some(once) = format_bytes(&bytes, false) else {
-            eprintln!("SKIP: temp dir was detected as a Cargo project");
+            support::toolchain::skip("temp dir was detected as a Cargo project");
             return;
         };
         let twice = format_bytes(&once, false).expect("second pass");

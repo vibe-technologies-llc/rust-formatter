@@ -1,10 +1,11 @@
+#[path = "support/isolation.rs"]
+mod isolation;
 #[path = "support/toolchain.rs"]
 mod toolchain;
 
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command as StdCommand,
 };
 
 use assert_cmd::Command;
@@ -18,17 +19,7 @@ const DIRTY_TOML: &str = "foo={path=\"x\"}\n";
 const CLEAN_TOML: &str = "foo.path = \"x\"\n";
 
 fn formatter() -> Command {
-    let mut cmd = Command::cargo_bin("rust-formatter").unwrap();
-
-    cmd.env("RUST_FORMATTER_CACHE_DIR", cache_dir());
-    cmd
-}
-
-/// Every suite gets one cache directory of its own, so a run can never read an
-/// answer another test wrote and the developer's real cache is left alone.
-fn cache_dir() -> &'static std::path::Path {
-    static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
-    DIR.get_or_init(|| tempfile::tempdir().unwrap()).path()
+    isolation::formatter()
 }
 
 fn write(path: &Path, body: &str) -> PathBuf {
@@ -611,7 +602,7 @@ fn a_rust_check_diff_is_unified_and_appliable() {
 
     fs::write(&patch, &diff).unwrap();
 
-    let applied = StdCommand::new("git")
+    let applied = isolation::git()
         .args(["apply", "--check", "--unsafe-paths", "-p0"])
         .arg(&patch)
         .current_dir("/")
@@ -1655,8 +1646,7 @@ fn print_settings_survives_a_closed_pipe() {
 
     drop(reader);
 
-    let status = StdCommand::new(assert_cmd::cargo::cargo_bin("rust-formatter"))
-        .env("RUST_FORMATTER_CACHE_DIR", cache_dir())
+    let status = isolation::binary("rust-formatter")
         .arg("--print-settings")
         .stdout(writer)
         .status()
@@ -1814,7 +1804,7 @@ fn apply_patch_from_root(diff: &str, workdir: &Path) -> std::process::Output {
 
     fs::write(&patch, diff).unwrap();
 
-    StdCommand::new("git")
+    isolation::git()
         .args(["apply", "--unsafe-paths", "-p0"])
         .arg(&patch)
         .current_dir("/")

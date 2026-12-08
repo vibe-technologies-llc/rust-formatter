@@ -1,9 +1,10 @@
+#[path = "support/isolation.rs"]
+mod isolation;
+
 use std::{
     fs,
     path::{Path, PathBuf},
 };
-
-use assert_cmd::Command;
 
 /// Every file whose fenced TOML is executed. A `.md` added to `docs/` is picked
 /// up on its own, so a new page cannot arrive with unchecked examples.
@@ -85,20 +86,14 @@ fn toml_blocks(file: &Path) -> Vec<Block> {
     blocks
 }
 
-fn cache_dir() -> &'static Path {
-    static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
-    DIR.get_or_init(|| tempfile::tempdir().unwrap()).path()
-}
-
 /// Formats `source` through the binary with `flags`.
 ///
 /// The binary and not `format_toml`, so the flag spellings the documents print
 /// are themselves under test: a renamed option breaks the example that names it.
 fn format(source: &str, flags: &str) -> Result<String, String> {
-    let mut cmd = Command::cargo_bin("rust-formatter").unwrap();
+    let mut cmd = isolation::formatter();
 
-    cmd.env("RUST_FORMATTER_CACHE_DIR", cache_dir())
-        .args(["--stdin", "--stdin-filepath", "doc.toml"])
+    cmd.args(["--stdin", "--stdin-filepath", "doc.toml"])
         .args(flags.split_whitespace())
         .write_stdin(source.to_owned());
 

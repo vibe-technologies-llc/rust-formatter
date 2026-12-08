@@ -33,7 +33,9 @@ workspace member `xtask/`, and `fuzz/` as its own separate workspace. Edition 20
 | Benches | `cargo bench --locked` |
 
 Tests that drive Rust formatting need a nightly rustfmt (`rustup toolchain install nightly
---component rustfmt`); without it they print `SKIP:` and pass.
+--component rustfmt`); without it they print `SKIP:` and pass, except under
+`RUST_FORMATTER_REQUIRE_TOOLCHAINS=1`, which every `just` recipe sets and which turns each skip into
+a failure.
 
 ## Architecture
 

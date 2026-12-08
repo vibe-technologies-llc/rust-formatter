@@ -1,3 +1,5 @@
+#[path = "support/isolation.rs"]
+mod isolation;
 #[path = "support/toolchain.rs"]
 mod toolchain;
 
@@ -54,7 +56,7 @@ impl Project {
     }
 
     fn formatter(&self, cwd: &Path, store: &Path) -> Command {
-        let mut cmd = Command::cargo_bin("rust-formatter").unwrap();
+        let mut cmd = isolation::formatter();
 
         cmd.current_dir(cwd)
             .env("RUST_FORMATTER_CACHE_DIR", store)
