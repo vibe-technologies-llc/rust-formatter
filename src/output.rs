@@ -74,12 +74,6 @@ impl Sink<'_> {
     }
 }
 
-/// The two streams the tool owns. stdout carries the product a caller can pipe
-/// -- diffs, file lists, JSON, formatted source. stderr carries commentary.
-///
-/// Diffs are emitted from rustfmt worker threads, so every write takes a lock
-/// for the whole message: without it eight parallel `-j 8` processes interleave
-/// their diffs line by line.
 pub struct Streams<'a> {
     out: Mutex<Sink<'a>>,
     err: Mutex<Sink<'a>>,
@@ -130,12 +124,9 @@ impl<'a> Streams<'a> {
     }
 
     pub fn product(&self, text: &str) -> io::Result<()> {
-        Self::put(&self.out, text)
+        Self::put_bytes(&self.out, text.as_bytes())
     }
 
-    /// Formatted source, written through untouched. `product` strips ANSI
-    /// escapes when colour is off, which would rewrite a source file that
-    /// happens to contain one in a string literal.
     pub fn product_bytes(&self, bytes: &[u8]) -> io::Result<()> {
         Self::put_bytes(&self.out, bytes)
     }
@@ -296,14 +287,14 @@ mod tests {
     }
 
     #[test]
-    fn colour_off_strips_escapes_and_colour_on_keeps_them() {
+    fn the_product_is_never_stripped_whatever_the_colour() {
         let plain = Recorder::new();
 
         Streams::plain(plain.clone(), io::sink())
             .product(RED)
             .unwrap();
 
-        assert_eq!(plain.text(), "red");
+        assert_eq!(plain.text(), RED);
 
         let painted = Recorder::new();
 
@@ -315,6 +306,29 @@ mod tests {
             ColorChoice::Always,
         )
         .product(RED)
+        .unwrap();
+
+        assert_eq!(painted.text(), RED);
+    }
+
+    #[test]
+    fn commentary_loses_its_escapes_when_colour_is_off() {
+        let plain = Recorder::new();
+
+        Streams::plain(io::sink(), plain.clone()).note(RED).unwrap();
+
+        assert_eq!(plain.text(), "red");
+
+        let painted = Recorder::new();
+
+        Streams::new(
+            io::sink(),
+            false,
+            painted.clone(),
+            true,
+            ColorChoice::Always,
+        )
+        .note(RED)
         .unwrap();
 
         assert_eq!(painted.text(), RED);

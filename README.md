@@ -198,7 +198,7 @@ rust-formatter --staged
 rust-formatter --check --since origin/main --no-untracked
 ```
 
-When `merge-base` finds no fork point — a `fetch-depth: 1` checkout, or a ref with no common ancestor — the comparison falls back to the ref itself and says so, rather than quietly changing meaning:
+When `merge-base` finds no fork point — a `fetch-depth: 1` checkout, or a ref with no common ancestor — the comparison falls back to the ref itself and says so, on `--list-files` and `-l` as much as on a run, rather than quietly changing meaning:
 
 ```
 warning: no merge base between origin/main and HEAD, so the comparison is against origin/main itself; a shallow clone has no fork point to find
@@ -329,6 +329,9 @@ By default, rust-formatter prints one summary line to stderr:
 - `Already formatted: ...` when nothing needed changing, in both write and `--check` mode
 - `Check failed: N files need formatting` when `--check` finds work
 - `Format failed: ...` when rustfmt itself failed
+- `Formatted 2 files, 1 error`, `Check failed: 2 files need formatting, 1 error` or
+  `Format failed: 1 error` when some files could not be processed; the errors themselves are
+  printed above it, and the exit code is `2`
 - `Previewed: ...` after `--emit stdout`, which writes nothing and so reports no verdict
 - `Nothing to format` when every path named resolved to no formattable file
 
@@ -338,6 +341,11 @@ and the line names what was covered instead, for example
 `Already formatted: 2 targets, 37 files`. A Cargo project is named by the
 directory that was actually formatted -- the workspace root unless `--no-all`
 narrowed the run, not the member you happened to point at.
+
+Colour decides only how output is painted, never what it says. With colour off, diffs and
+listed paths are written byte for byte, so a source line or a file name holding an escape
+sequence reaches the pipe as it is on disk. With colour on, control characters in diffs and
+listed paths are shown as `\u{1b}`-style text so they cannot drive the terminal.
 
 On a TTY the status word is colored (green on success, red on check failure).
 Color follows `NO_COLOR` / `CLICOLOR_FORCE` and can be forced. Both languages'

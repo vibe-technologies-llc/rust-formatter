@@ -1646,3 +1646,163 @@ fn a_configuration_failure_stays_plain_without_json() {
         .stdout(predicates::str::is_empty())
         .stderr(predicates::str::starts_with("error: "));
 }
+
+// ------------------------------------------------------- closed pipe, escapes
+
+#[test]
+fn print_settings_survives_a_closed_pipe() {
+    let (reader, writer) = std::io::pipe().unwrap();
+
+    drop(reader);
+
+    let status = StdCommand::new(assert_cmd::cargo::cargo_bin("rust-formatter"))
+        .env("RUST_FORMATTER_CACHE_DIR", cache_dir())
+        .arg("--print-settings")
+        .stdout(writer)
+        .status()
+        .unwrap();
+
+    assert_eq!(status.code(), Some(0));
+}
+
+#[test]
+fn a_piped_rust_diff_keeps_the_escape_bytes_of_its_source() {
+    needs_nightly!();
+
+    let temp = tempdir().unwrap();
+
+    write(
+        &temp.path().join("a.rs"),
+        "fn  main( ){let s=\"\u{1b}[31mred\";}\n",
+    );
+
+    let out = formatter()
+        .args(["--check", "--color", "never"])
+        .arg(temp.path())
+        .assert()
+        .failure()
+        .code(1)
+        .get_output()
+        .clone();
+
+    let stdout = String::from_utf8(out.stdout).unwrap();
+
+    assert!(stdout.contains("\u{1b}[31mred"), "{stdout:?}");
+    assert!(!stdout.contains("\\u{1b}"), "{stdout:?}");
+}
+
+#[test]
+fn a_coloured_rust_diff_shows_the_escape_bytes_of_its_source_as_text() {
+    needs_nightly!();
+
+    let temp = tempdir().unwrap();
+
+    write(
+        &temp.path().join("a.rs"),
+        "fn  main( ){let s=\"\u{1b}[31mred\";}\n",
+    );
+
+    let out = formatter()
+        .args(["--check", "--color", "always"])
+        .arg(temp.path())
+        .assert()
+        .failure()
+        .get_output()
+        .clone();
+
+    let stdout = String::from_utf8(out.stdout).unwrap();
+
+    assert!(stdout.contains("\\u{1b}[31mred"), "{stdout:?}");
+    assert!(!stdout.contains("\u{1b}[31mred"), "{stdout:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_listed_path_keeps_the_escape_bytes_of_its_name() {
+    let temp = tempdir().unwrap();
+    let name = "a\u{1b}[31mb.toml";
+
+    let path = write(&temp.path().join(name), CLEAN_TOML);
+
+    let out = formatter()
+        .args(["--list-files", "--color", "never"])
+        .arg(temp.path())
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!("{}\n", path.display())
+    );
+
+    let out = formatter()
+        .args(["--list-files", "--color", "always"])
+        .arg(temp.path())
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+
+    let stdout = String::from_utf8(out.stdout).unwrap();
+
+    assert!(stdout.contains("a\\u{1b}[31mb.toml"), "{stdout:?}");
+    assert!(!stdout.contains('\u{1b}'), "{stdout:?}");
+}
+
+// ------------------------------------------------------- summary with errors
+
+#[test]
+fn a_write_run_with_an_unparseable_file_still_prints_its_summary() {
+    let temp = tempdir().unwrap();
+    let dirty = write(&temp.path().join("a.toml"), DIRTY_TOML);
+    let broken = write(&temp.path().join("b.toml"), "foo = = 1\n");
+
+    let out = formatter()
+        .arg(temp.path())
+        .assert()
+        .failure()
+        .code(2)
+        .get_output()
+        .clone();
+
+    let stderr = String::from_utf8(out.stderr).unwrap();
+
+    assert_eq!(fs::read_to_string(dirty).unwrap(), CLEAN_TOML);
+
+    assert!(stderr.contains("Formatted 1 file, 1 error"), "{stderr}");
+    assert!(stderr.contains(&broken.display().to_string()), "{stderr}");
+}
+
+#[test]
+fn a_check_run_with_an_unparseable_file_counts_both() {
+    let temp = tempdir().unwrap();
+
+    write(&temp.path().join("a.toml"), DIRTY_TOML);
+    write(&temp.path().join("b.toml"), "foo = = 1\n");
+
+    formatter()
+        .arg("--check")
+        .arg(temp.path())
+        .assert()
+        .failure()
+        .code(2)
+        .stderr(predicates::str::contains(
+            "Check failed: 1 file needs formatting, 1 error",
+        ));
+}
+
+#[test]
+fn a_run_where_only_errors_happened_says_so() {
+    let temp = tempdir().unwrap();
+
+    write(&temp.path().join("b.toml"), "foo = = 1\n");
+
+    formatter()
+        .arg(temp.path())
+        .assert()
+        .failure()
+        .code(2)
+        .stderr(predicates::str::contains("Format failed: 1 error"));
+}

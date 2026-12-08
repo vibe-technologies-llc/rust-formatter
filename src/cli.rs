@@ -1253,8 +1253,6 @@ fn man(out_dir: Option<&Path>) -> i32 {
     }
 }
 
-/// A generated script or man page is a product, so it goes to stdout whole --
-/// and a reader that closed the pipe (`completions bash | head`) asked for that.
 fn emit(bytes: &[u8]) -> i32 {
     use std::io::Write as _;
 
@@ -1264,6 +1262,14 @@ fn emit(bytes: &[u8]) -> i32 {
         Err(err) if err.kind() == io::ErrorKind::BrokenPipe => 0,
         Err(err) => fail(err),
     }
+}
+
+macro_rules! say {
+    ($($arg:tt)*) => {
+        {
+            let _ = emit(format!("{}\n", format_args!($($arg)*)).as_bytes());
+        }
+    };
 }
 
 impl HookAction {
@@ -1317,27 +1323,27 @@ fn install(cwd: &Path, check: bool, force: bool) -> i32 {
 
     match outcome {
         Ok(hook::Installed::Unchanged) => {
-            println!(
+            say!(
                 "{path} is already installed and current (mode {})",
                 mode.name()
             );
         }
         Ok(hook::Installed::Forced) => {
-            println!("saved the existing hook as {}", hook::BACKUP);
-            println!("installed {path} (mode {})", mode.name());
-            println!("falls back on {}", fallback.display());
+            say!("saved the existing hook as {}", hook::BACKUP);
+            say!("installed {path} (mode {})", mode.name());
+            say!("falls back on {}", fallback.display());
         }
         Ok(hook::Installed::Upgraded { version, mode: had }) => {
-            println!(
+            say!(
                 "upgraded {path} (was version {version}, mode {}; now mode {})",
                 had.name(),
                 mode.name()
             );
-            println!("falls back on {}", fallback.display());
+            say!("falls back on {}", fallback.display());
         }
         Ok(hook::Installed::Fresh) => {
-            println!("installed {path} (mode {})", mode.name());
-            println!("falls back on {}", fallback.display());
+            say!("installed {path} (mode {})", mode.name());
+            say!("falls back on {}", fallback.display());
         }
         Err(hook::Refused::Foreign) => fail(format!(
             "{path} already exists and was not installed by rust-formatter.\n\
@@ -1364,12 +1370,12 @@ fn uninstall(cwd: &Path) -> i32 {
     let path = located.path.display();
 
     match outcome {
-        Ok(hook::Uninstalled::Removed(mode)) => println!("removed {path} (mode {})", mode.name()),
+        Ok(hook::Uninstalled::Removed(mode)) => say!("removed {path} (mode {})", mode.name()),
         Ok(hook::Uninstalled::Restored(mode)) => {
-            println!("removed {path} (mode {})", mode.name());
-            println!("restored the hook saved as {}", hook::BACKUP);
+            say!("removed {path} (mode {})", mode.name());
+            say!("restored the hook saved as {}", hook::BACKUP);
         }
-        Ok(hook::Uninstalled::Absent) => println!("no rust-formatter hook is installed at {path}"),
+        Ok(hook::Uninstalled::Absent) => say!("no rust-formatter hook is installed at {path}"),
         Err(hook::Refused::Foreign | hook::Refused::Backup) => fail(format!(
             "{path} was not installed by rust-formatter, so it was left alone."
         )),
@@ -1387,21 +1393,21 @@ fn status(cwd: &Path) -> i32 {
         Err(err) => fail(err),
     };
 
-    println!("hooks-dir: {}", located.directory.display());
+    say!("hooks-dir: {}", located.directory.display());
     match located.state {
         hook::State::Ours { version, mode } => {
-            println!(
+            say!(
                 "pre-commit: installed by rust-formatter (version {version}, mode {})",
                 mode.name()
             );
             0
         }
         hook::State::Absent => {
-            println!("pre-commit: absent");
+            say!("pre-commit: absent");
             1
         }
         hook::State::Foreign => {
-            println!("pre-commit: present, but not installed by rust-formatter");
+            say!("pre-commit: present, but not installed by rust-formatter");
             1
         }
     }
@@ -1874,8 +1880,7 @@ fn dispatch(args: impl IntoIterator<Item = std::ffi::OsString>, bin_name: &'stat
         let json = settings.message_format == Some(MessageFormat::Json);
         let text = settings::render(&settings, &provenance, json);
 
-        print!("{text}");
-        process::exit(0);
+        process::exit(emit(text.as_bytes()));
     }
 
     if let Err(usage) = validate(&cli, &settings) {

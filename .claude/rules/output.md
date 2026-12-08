@@ -12,7 +12,17 @@ paths:
 
 - `output::Streams` separates the product (formatted text, file lists, config dumps) on stdout from
   commentary (notes, warnings, summaries, errors) on stderr. A broken pipe is tolerated, not an
-  error. `Streams::discard()` is what the library entry point `lib::format` uses.
+  error. `Streams::discard()` is what the library entry point `lib::format` uses. Every write takes
+  a lock for the whole message, because diffs come from worker threads and parallel `-j` runs would
+  otherwise interleave line by line.
+- The product is never stripped: `Streams::product` writes diffs, paths and config byte for byte,
+  whatever the colour. Only when stdout is painted are control characters in diffs and listed paths
+  escaped (`report::escape_control`, `paint_diff`). Commentary on stderr is stripped of escapes when
+  its colour is off, because the painters always emit them.
+- The summary is printed even when per-file errors exist, with their count (`Formatted 2 files, 1
+  error`); `--list-files` emits the plan's warnings, in text and in the JSON `warnings`. Every
+  stdout write in `cli.rs`, `--print-settings` and the `hook` subcommands included, goes through
+  `emit`/`say!`, which tolerate a closed pipe.
 - `report.rs` renders the human summary, unified diffs (`DEFAULT_DIFF_CONTEXT` lines) and colour
   via `anstyle`/`anstream`, and the `--message-format json` envelope. `ENVELOPE_VERSION` is bumped
   when the envelope's shape changes; `version`, `mode`, `files`, `errors`, `warnings`, `summary`

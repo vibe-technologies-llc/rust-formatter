@@ -1867,9 +1867,8 @@ fn a_rust_parse_error_is_a_tool_error_in_every_mode() {
             .failure()
             .code(2)
             .stderr(predicates::str::contains("unclosed delimiter"))
-            // The self-contradictory "0 files need formatting" verdict must be
-            // gone with it.
-            .stderr(predicates::str::contains("Check failed").not());
+            .stderr(predicates::str::contains("need formatting").not())
+            .stderr(predicates::str::contains("needs formatting").not());
     }
 }
 

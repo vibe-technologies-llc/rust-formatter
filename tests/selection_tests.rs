@@ -865,6 +865,82 @@ fn a_missing_merge_base_is_reported_rather_than_assumed() {
         .stderr(predicates::str::contains("no merge base"));
 }
 
+#[test]
+fn list_files_warns_about_a_missing_merge_base_like_a_listing_does() {
+    let temp = tempdir().unwrap();
+
+    if !git_repo(temp.path()) {
+        return;
+    }
+
+    let first = StdCommand::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(temp.path())
+        .output()
+        .unwrap();
+    let first = String::from_utf8(first.stdout).unwrap().trim().to_string();
+
+    git(
+        temp.path(),
+        &["checkout", "--quiet", "--orphan", "unrelated"],
+    );
+    git(temp.path(), &["rm", "-q", "-rf", "."]);
+    write(&temp.path().join("other.toml"), DIRTY);
+    git(temp.path(), &["add", "-A"]);
+    git(
+        temp.path(),
+        &[
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "--quiet",
+            "-m",
+            "unrelated",
+        ],
+    );
+
+    let warning = |flag: &str| {
+        let out = formatter()
+            .current_dir(temp.path())
+            .args(["--since", &first, flag])
+            .output()
+            .unwrap();
+
+        String::from_utf8(out.stderr).unwrap()
+    };
+
+    let different = warning("-l");
+    let files = warning("--list-files");
+
+    assert!(different.contains("no merge base"), "{different}");
+    assert_eq!(files, different);
+
+    let json = formatter()
+        .current_dir(temp.path())
+        .args([
+            "--since",
+            &first,
+            "--list-files",
+            "--message-format",
+            "json",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+
+    let envelope: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+
+    assert!(
+        envelope["warnings"][0]
+            .as_str()
+            .is_some_and(|text| text.contains("no merge base")),
+        "{envelope}"
+    );
+}
+
 /// `--diff-filter` omitted `T`, so a path that swapped between a symlink and a
 /// regular file was never selected.
 #[cfg(unix)]

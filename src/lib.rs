@@ -45,8 +45,8 @@ pub use git::{GitPlan, GitScope, GitSelection};
 pub use output::{ColorChoice, Emit, ListMode, MessageFormat, Streams};
 pub use registry::{IndexEntry, Registry, RegistryCli, RegistryOptions, RegistrySource};
 pub use report::{
-    DEFAULT_DIFF_CONTEXT, Report, ReportFile, ReportMode, Verdict, paint_diff, paint_error,
-    paint_summary, paint_verbose, summary_line, unified_diff, verbose_preamble,
+    DEFAULT_DIFF_CONTEXT, Report, ReportFile, ReportMode, Verdict, escape_control, paint_diff,
+    paint_error, paint_summary, paint_verbose, summary_line, unified_diff, verbose_preamble,
 };
 pub use runner::{
     FileOutcome, FileStatus, FormatResult, FormatterOptions, LineRange, Preview,
@@ -170,6 +170,7 @@ fn execute(
             return report(
                 streams,
                 &Report {
+                    warnings: &plan.warnings,
                     files: files
                         .iter()
                         .map(|(path, language)| ReportFile {
@@ -184,17 +185,15 @@ fn execute(
                 },
             );
         }
+        emit_plan_warnings(&plan.warnings, options, streams)?;
+
         for (path, _) in &files {
-            emitted(streams.product_line(&path.display().to_string()))?;
+            emitted(streams.product_line(&listed(path, streams)))?;
         }
         return Ok(0);
     }
 
-    if !options.quiet && !json {
-        for warning in &plan.warnings {
-            emitted(streams.note_line(warning))?;
-        }
-    }
+    emit_plan_warnings(&plan.warnings, options, streams)?;
 
     if options.verbose && !options.quiet && !json {
         let preamble = verbose_preamble(&plan.targets, options);
@@ -281,7 +280,7 @@ pub(crate) fn report_run(
 
     if options.list == ListMode::Different {
         for path in result.changed_paths() {
-            emitted(streams.product_line(&path.display().to_string()))?;
+            emitted(streams.product_line(&listed(path, streams)))?;
         }
         return Ok(result.process_exit_code());
     }
@@ -295,16 +294,20 @@ pub(crate) fn report_run(
     if options.check {
         for outcome in &result.outcomes {
             if let Some(diff) = &outcome.diff {
-                emitted(streams.product(&paint_diff(diff)))?;
+                emitted(streams.product(&shown_diff(diff, streams)))?;
             }
         }
     }
 
-    let worth_saying = !quiet_when_unchanged || result.changed() > 0 || result.exit_code != 0;
+    let worth_saying = !quiet_when_unchanged
+        || result.changed() > 0
+        || result.exit_code != 0
+        || !result.file_errors.is_empty();
 
-    if !options.quiet && !vacuous && worth_saying && result.file_errors.is_empty() {
+    if !options.quiet && !vacuous && worth_saying {
         let line = summary_line(result, options.check);
         let changed = result.changed();
+        let errors = result.file_errors.len();
         let previewing = result.preview.is_some();
 
         emitted(streams.paint_note(|out| {
@@ -314,12 +317,46 @@ pub(crate) fn report_run(
                 previewing,
                 result.exit_code,
                 changed,
+                errors,
                 out,
             )
         }))?;
     }
 
     Ok(result.process_exit_code())
+}
+
+fn emit_plan_warnings(
+    warnings: &[String],
+    options: &FormatterOptions,
+    streams: &Streams<'_>,
+) -> Result<()> {
+    if options.quiet || options.message_format == MessageFormat::Json {
+        return Ok(());
+    }
+
+    for warning in warnings {
+        emitted(streams.note_line(warning))?;
+    }
+    Ok(())
+}
+
+fn listed(path: &Path, streams: &Streams<'_>) -> String {
+    let shown = path.display().to_string();
+
+    if streams.product_color() {
+        escape_control(&shown)
+    } else {
+        shown
+    }
+}
+
+fn shown_diff(diff: &str, streams: &Streams<'_>) -> String {
+    if streams.product_color() {
+        paint_diff(diff)
+    } else {
+        diff.to_owned()
+    }
 }
 
 fn run_mode(options: &FormatterOptions) -> ReportMode {

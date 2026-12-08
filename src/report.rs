@@ -27,6 +27,7 @@ const ADDED: Style = Style::new().fg_color(Some(Color::Ansi(AnsiColor::Green)));
 const REMOVED: Style = Style::new().fg_color(Some(Color::Ansi(AnsiColor::Red)));
 const HUNK: Style = Style::new().fg_color(Some(Color::Ansi(AnsiColor::Cyan)));
 
+const DIFF_WHITESPACE: &[char] = &['\t', '\r'];
 const VERBOSE_FILE_LIMIT: usize = 20;
 
 pub fn verbose_preamble(targets: &[TargetKind], options: &FormatterOptions) -> String {
@@ -97,8 +98,17 @@ fn push_file_rows(out: &mut String, files: &[std::path::PathBuf]) {
     }
 }
 
-fn status_prefix(check: bool, previewing: bool, exit_code: i32, changed: usize) -> &'static str {
+fn status_prefix(
+    check: bool,
+    previewing: bool,
+    exit_code: i32,
+    changed: usize,
+    errors: usize,
+) -> &'static str {
     match (check, exit_code) {
+        (false, _) if errors > 0 && changed > 0 => "Formatted",
+        (false, _) if errors > 0 => "Format failed:",
+        (true, _) if errors > 0 => "Check failed:",
         (false, 0) if previewing => "Previewed:",
         (false, 0) if changed == 0 => "Already formatted:",
         (false, 0) => "Formatted",
@@ -111,14 +121,22 @@ fn status_prefix(check: bool, previewing: bool, exit_code: i32, changed: usize) 
 pub fn summary_line(result: &FormatResult, check: bool) -> String {
     let mut out = String::with_capacity(64);
     let changed = result.changed();
+    let errors = result.file_errors.len();
 
     out.push_str(status_prefix(
         check,
         result.preview.is_some(),
         result.exit_code,
         changed,
+        errors,
     ));
     out.push(' ');
+
+    if errors > 0 {
+        push_error_label(&mut out, result, check);
+        out.push('\n');
+        return out;
+    }
 
     push_result_label(&mut out, result, check);
 
@@ -131,8 +149,12 @@ pub fn summary_line(result: &FormatResult, check: bool) -> String {
     out
 }
 
-pub fn status_style(exit_code: i32) -> Style {
-    if exit_code != 0 { FAILURE } else { SUCCESS }
+pub fn status_style(exit_code: i32, errors: usize) -> Style {
+    if exit_code != 0 || errors > 0 {
+        FAILURE
+    } else {
+        SUCCESS
+    }
 }
 
 pub fn paint_summary(
@@ -141,10 +163,11 @@ pub fn paint_summary(
     previewing: bool,
     exit_code: i32,
     changed: usize,
+    errors: usize,
     out: &mut impl Write,
 ) -> io::Result<()> {
-    let prefix = status_prefix(check, previewing, exit_code, changed);
-    let style = status_style(exit_code);
+    let prefix = status_prefix(check, previewing, exit_code, changed, errors);
+    let style = status_style(exit_code, errors);
 
     match line.strip_prefix(prefix) {
         Some(rest) => write!(out, "{style}{prefix}{style:#}{rest}"),
@@ -528,16 +551,36 @@ pub fn paint_diff(body: &str) -> String {
             Style::new()
         };
 
-        if style == Style::new() {
-            out.push_str(line);
-            continue;
-        }
-
         let (text, newline) = match line.strip_suffix('\n') {
             Some(text) => (text, "\n"),
             None => (line, ""),
         };
+        let text = escape_keeping(text, DIFF_WHITESPACE);
+
+        if style == Style::new() {
+            out.push_str(&text);
+            out.push_str(newline);
+            continue;
+        }
+
         let _ = write!(out, "{style}{text}{style:#}{newline}");
+    }
+    out
+}
+
+pub fn escape_control(text: &str) -> String {
+    escape_keeping(text, &[])
+}
+
+fn escape_keeping(text: &str, keep: &[char]) -> String {
+    let mut out = String::with_capacity(text.len());
+
+    for c in text.chars() {
+        if c.is_control() && !keep.contains(&c) {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
     }
     out
 }
@@ -573,6 +616,22 @@ fn push_result_label(out: &mut String, result: &FormatResult, check: bool) {
             );
         }
     }
+}
+
+fn push_error_label(out: &mut String, result: &FormatResult, check: bool) {
+    let changed = result.changed();
+
+    if changed > 0 {
+        let _ = write!(out, "{}", count(changed, "file"));
+
+        if check {
+            out.push(' ');
+            out.push_str(needs_formatting_suffix(result));
+        }
+        out.push_str(", ");
+    }
+
+    let _ = write!(out, "{}", count(result.file_errors.len(), "error"));
 }
 
 fn push_target_label(out: &mut String, target: &TargetKind) {
@@ -712,7 +771,7 @@ mod tests {
 
         let mut buf = Vec::new();
 
-        paint_summary(&line, false, true, 0, 0, &mut buf).unwrap();
+        paint_summary(&line, false, true, 0, 0, 0, &mut buf).unwrap();
 
         let out = String::from_utf8(buf).unwrap();
 
@@ -852,11 +911,11 @@ mod tests {
     #[test]
     fn status_style_success_is_green() {
         assert_eq!(
-            status_style(0).get_fg_color(),
+            status_style(0, 0).get_fg_color(),
             Some(Color::Ansi(AnsiColor::Green))
         );
         assert_eq!(
-            status_style(1).get_fg_color(),
+            status_style(1, 0).get_fg_color(),
             Some(Color::Ansi(AnsiColor::Red))
         );
     }
@@ -865,7 +924,7 @@ mod tests {
     fn paint_summary_styles_formatted_prefix() {
         let mut buf = Vec::new();
 
-        paint_summary("Formatted /tmp/foo.rs\n", false, false, 0, 1, &mut buf).unwrap();
+        paint_summary("Formatted /tmp/foo.rs\n", false, false, 0, 1, 0, &mut buf).unwrap();
 
         let out = String::from_utf8(buf).unwrap();
 
@@ -879,7 +938,16 @@ mod tests {
     fn paint_summary_styles_format_failed_prefix() {
         let mut buf = Vec::new();
 
-        paint_summary("Format failed: /tmp/foo.rs\n", false, false, 1, 0, &mut buf).unwrap();
+        paint_summary(
+            "Format failed: /tmp/foo.rs\n",
+            false,
+            false,
+            1,
+            0,
+            0,
+            &mut buf,
+        )
+        .unwrap();
 
         let out = String::from_utf8(buf).unwrap();
 
