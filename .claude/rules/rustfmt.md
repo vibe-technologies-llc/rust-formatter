@@ -1,0 +1,61 @@
+---
+paths:
+  - src/runner.rs
+  - src/pool.rs
+  - src/toolchain.rs
+  - src/toolchain_file.rs
+  - src/config.rs
+  - src/rustfmt_config.rs
+  - src/rust_pass/**
+  - tests/rust_pass_tests.rs
+  - tests/integration_tests.rs
+  - tests/snippet_tests.rs
+---
+
+# Driving rustfmt
+
+## Toolchain
+
+- `--toolchain auto` tries `$RUSTFMT`, rustup's `nightly`, rustup's active toolchain, then a
+  `rustfmt` on `PATH`; rustup is not required. A named toolchain or a `rust-toolchain.toml` pin asks
+  rustup for that one. The project's toolchain files are read, never written.
+- Everything this tool sets (`group_imports = "StdExternalCrate"`, `imports_granularity = "Crate"`,
+  user `config`) goes through `--config`, which stable rustfmt honours, so stable and nightly
+  produce the same bytes. Only `--range` (`--file-lines`) needs nightly and is refused by name
+  without it (`Error::NightlyRustfmtRequired`).
+- `RustfmtCapabilities` is probed once per rustfmt binary and, with the resolved path, remembered in
+  the cache so a warm run spawns no `rustup which` and no probe.
+
+## Running it
+
+- Never create, modify or leave a `rustfmt.toml`. A project's own one is still loaded by rustfmt;
+  keys passed through `--config` override it, others still apply. When a value cannot be passed on
+  the command line, `rustfmt_config::materialize` writes the project's file plus the overrides into
+  a temporary directory and passes it as `--config-path`, which replaces rustfmt's discovery, so the
+  project's keys must be carried across. A project file with `ignore` cannot be carried (rustfmt
+  roots it at the file's directory) and is refused with `Error::ConflictingIgnore`.
+- Files are batched per edition group in chunks bounded by `RUSTFMT_CHUNK_SIZE` and
+  `RUSTFMT_ARGV_BUDGET` (Windows caps a command line at 32767 chars).
+- rustfmt does not always settle in one pass (rustfmt#6195 with both import options set), so a file
+  is formatted up to `MAX_RUSTFMT_PASSES` times to a fixed point; a write run's own output must be
+  clean under `--check`.
+- A file with no owning manifest is formatted at edition 2024 (`DEFAULT_EDITION`), never rustfmt's
+  2015 default. A `rustfmt.toml` that names an edition wins, and then no `--edition` is passed.
+- A UTF-8 BOM and CRLF survive (`SourceText`, `NewlineStyle`) unless rustfmt's `newline_style`
+  says otherwise.
+
+## The post-pass (`src/rust_pass/`)
+
+`rust_pass::apply` runs on rustfmt's output: attribute ordering (`attributes.rs`), then statement
+paragraphs (`paragraphs.rs`). Both parse with `syn` and edit text by span (`text.rs`), so untouched
+bytes stay identical.
+
+- Attributes: std derives first by family (`Clone, Copy, Debug, Default, Hash, PartialEq, Eq,
+  PartialOrd, Ord`), then the rest alphabetically; lint lists sorted; runs of order-insensitive
+  attributes shortest first.
+- Paragraphs: a blank line between groups of different kinds (bindings, assertions, other
+  statements, items). A `let mut` subject is its own group; a binding that combines two or more
+  bindings of its group starts a new one; a tail expression stays attached. Blank-line runs collapse
+  everywhere except inside literals, comments and skipped code.
+- `#[rustfmt::skip]` code (`skip.rs`) is never touched, and when the pass cannot be sure it leaves
+  the code alone. The output must stay a rustfmt fixed point.

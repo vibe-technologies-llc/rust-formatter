@@ -1,0 +1,16 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(just:*)",
+      "Bash(cargo nextest run:*)",
+      "Bash(cargo test:*)",
+      "Bash(cargo clippy:*)",
+      "Bash(cargo build:*)",
+      "Bash(cargo run --locked -- --check:*)",
+      "Bash(cargo xtask:*)",
+      "Bash(cargo bench:*)",
+      "Bash(UPDATE_EXPECT=1 cargo nextest run:*)",
+      "Bash(rust-formatter:*)"
+    ]
+  }
+}
