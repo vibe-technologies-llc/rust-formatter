@@ -99,16 +99,6 @@ of 2026-12-07 at `dd65393`. Missing regression tests for a specific bug live wit
 
 ## Coverage gaps
 
-- [builder] **`--since` is never shown to leave an unchanged file alone** (medium)
-  - Where: `tests/selection_tests.rs:282-311` (`--since HEAD~2` includes the "unchanged" commit,
-    which is never asserted: `let _ = unchanged;`).
-  - What goes wrong: `--since` degrading to "format the whole repository" passes every test.
-    There is also no git-scope test with deleted or renamed staged paths, names with spaces,
-    non-ASCII or newlines, or relative `--files-from` entries (the shape pre-commit passes).
-  - Fix: commit a dirty file at or before the ref and assert it stays dirty; add the path-shape and
-    rename/delete cases.
-  - Done when: a `--since` that ignores its ref fails the suite.
-
 - [builder] **Settings precedence is tested for single layer pairs only** (medium)
   - Where: `tests/config_tests.rs:24-310`, `:578-610`; `tests/cli_surface_tests.rs:463-490`.
   - What goes wrong: no test covers `unset-config` across layers, a typed `--config edition=` against
