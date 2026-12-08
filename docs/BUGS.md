@@ -5,21 +5,6 @@ Wrong output, lost content, crashes and unsafe behaviour in code that ships. Fou
 
 ## Writing files
 
-- [architect] **`--staged`, `--since` and `--files-from` format vendored, build-output and hidden
-  files that the walk prunes** (high)
-  - Where: `src/selection.rs:334-352` (listed paths only go through `filter.classify`),
-    `src/git.rs:514-530`, `src/detector.rs:681-703` (`DirGate::prunes`, which only the walk uses).
-  - What goes wrong: a repository that commits `cargo vendor` output (with `.cargo-checksum.json`)
-    gets every staged vendored `.rs`/`.toml` rewritten and restaged by the
-    `--staged --restage` hook. The checksums then fail and vendored builds break. The same happens
-    for an unignored `target/**/out/*.rs`, hidden files, `--ignore-path` matches and `--max-depth`.
-  - Fix: run the `DirGate` ancestor predicates on each listed path's parent directories up to the
-    repository root, reusing `DirGate` rather than writing a second copy. Explicit file arguments can
-    stay exempt.
-  - Done when: a table-driven test stages or lists one file under each pruned location (vendor with
-    checksum, `CACHEDIR.TAG` build dir, hidden dir, `--ignore-path` match, `--exclude` match) and
-    asserts none is rewritten under `--staged`, `--since` and `--files-from`.
-
 - [architect] **A save made during the run is silently overwritten** (medium)
   - Where: `src/runner.rs:2903-2991` (`write_chunk`), `src/runner.rs:4089-4113` (`atomic_write`).
   - What goes wrong: a chunk reads up to 500 files, then runs rustfmt and the extra passes, then
