@@ -517,7 +517,9 @@ A region also holds the [regrouping of interleaved dotted keys](#dotted-keys)
 back. Where gathering `serde.features` up to `serde.version` would move a line
 into, out of or within a region, there is no way to write the document that
 keeps both the region and the grouping, so the whole document is left as
-written, with only its line endings normalized and a final newline supplied:
+written, with only its line endings normalized and a final newline supplied. The
+run says so with a warning that names the `# fmt: off` line, in the text output
+and in the JSON `warnings`; it changes no exit code:
 
 ```toml rf:fixed-point
 [package]
@@ -554,8 +556,8 @@ knowing:
 
 - A frozen entry is a wall that [ordering](#ordering) never crosses. Entries
   before it and entries after it are still sorted, but none of them moves past
-  it, because the comment block that carries the marker travels with the entry it
-  introduces.
+  it. The lines of a region that close above an entry, through its `# fmt: on`
+  marker, stay where they are while the entries below them are sorted.
 - `--toml-inline-tables section` promotes nothing out of a table that a region
   reaches into. A promoted section is written after every body line of the table
   it came from, which for an unclosed region is between the markers.

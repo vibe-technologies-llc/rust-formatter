@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use toml_edit::{Decor, Document, InlineTable, Item, Key, Table, Value};
 
-use crate::toml_fmt::raw_to_str;
+use crate::toml_scan::raw_to_str;
 
 const ESCAPE_E: &str = r"\e escape is TOML 1.1 only";
 const ESCAPE_X: &str = r"\xHH escape is TOML 1.1 only";
@@ -10,8 +10,6 @@ const TIME_WITHOUT_SECONDS: &str = "a time without seconds is TOML 1.1 only";
 const INLINE_ACROSS_LINES: &str = "an inline table across lines is TOML 1.1 only";
 const INLINE_TRAILING_COMMA: &str = "a trailing comma in an inline table is TOML 1.1 only";
 
-/// A TOML 1.1-only construct, positioned in the text it was found in. Lines and
-/// columns are 1-based, and a column counts characters.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TomlIssue {
     pub line: usize,

@@ -14,11 +14,15 @@ use crate::{
     semver::PartialVersion,
     toml_align,
     toml_directive::{Cover, Freeze, Guard, Regions},
+    toml_lint::TomlIssue,
+    toml_scan::{array_body_has_comment, inline_body_has_comment, key_has_comment, raw_to_str},
     toml_sort,
     toml_style::{ArrayStyle, InlineTableStyle, Spacing, TomlStyle, TomlVersion, TrailingComma},
     toml_width,
     versions::{DepRequest, Resolution, SkipReason, VersionLookup, VersionRecord},
 };
+
+const REGROUP_LEFT_AS_WRITTEN: &str = "the document is left as written: regrouping its dotted keys would move a line across this `# fmt: off` region";
 
 const COMMENT_PAD: [char; 3] = [' ', '\t', '\r'];
 
@@ -31,13 +35,16 @@ pub struct ManifestContext {
 
 pub struct TomlFormatOutput {
     pub text: String,
-    /// One entry per dependency a version lookup considered, whether or not it
-    /// was rewritten. Empty unless a lookup was supplied.
     pub versions: Vec<VersionRecord>,
+    pub issues: Vec<TomlIssue>,
 }
 
 pub fn format_toml(input: &str, style: &TomlStyle) -> Result<String, TomlError> {
-    format_toml_inner(input, style, None, &ManifestContext::default()).map(|output| output.text)
+    format_toml_output(input, style).map(|output| output.text)
+}
+
+pub fn format_toml_output(input: &str, style: &TomlStyle) -> Result<TomlFormatOutput, TomlError> {
+    format_toml_inner(input, style, None, &ManifestContext::default())
 }
 
 pub fn format_toml_with_versions(
@@ -109,10 +116,34 @@ fn format_toml_inner(
             &Regions::scan(&regrouped),
         );
     }
+
+    let issue = regroup_issue(&source, &regrouped);
+
     Ok(TomlFormatOutput {
         text: source,
         versions: Vec::new(),
+        issues: vec![issue],
     })
+}
+
+fn regroup_issue(source: &str, regrouped: &str) -> TomlIssue {
+    let written = Regions::scan(source);
+    let regrouped = as_written(regrouped);
+    let after = region_texts(&regrouped);
+
+    let index = written
+        .texts(source)
+        .iter()
+        .enumerate()
+        .position(|(index, text)| after.get(index) != Some(text))
+        .unwrap_or(0);
+    let offset = written.spans().get(index).map_or(0, |span| span.start);
+
+    TomlIssue {
+        line: source[..offset].matches('\n').count() + 1,
+        column: 1,
+        message: REGROUP_LEFT_AS_WRITTEN,
+    }
 }
 
 fn as_written(text: &str) -> String {
@@ -135,13 +166,9 @@ fn format_regions(
     context: &ManifestContext,
     regions: &Regions,
 ) -> Result<TomlFormatOutput, TomlError> {
-    // Spans live only until `into_mut` despans the tree, so what the directives
-    // cover has to be read off the parse before anything is touched.
     let parsed = Document::parse(input)?;
-    let freeze =
+    let mut freeze =
         (!regions.is_empty()).then(|| Freeze::build(parsed.as_table(), parsed.trailing(), regions));
-    // Spans die with `into_mut`, so a finding's location has to be taken from
-    // the parse; a dependency the layout later moves simply has none.
     let spans = lookup.map_or_default(|_| dep_spans(parsed.as_table()));
     let rust_version = lookup.and_then(|_| manifest_rust_version(parsed.as_table(), context));
     let mut doc = parsed.into_mut();
@@ -164,8 +191,14 @@ fn format_regions(
     .promote_sections(&mut doc, guard);
 
     if style.sorts() {
-        toml_sort::sort_document(doc.as_table_mut(), input, style, guard);
+        let handoffs = toml_sort::sort_document(doc.as_table_mut(), input, style, guard);
+
+        if let Some(freeze) = freeze.as_mut() {
+            freeze.apply(handoffs);
+        }
     }
+
+    let guard = Guard::of(freeze.as_ref());
 
     let formatter = Formatter {
         source: input,
@@ -195,11 +228,13 @@ fn format_regions(
         return Ok(TomlFormatOutput {
             text: rendered,
             versions,
+            issues: Vec::new(),
         });
     }
     Ok(TomlFormatOutput {
         text: toml_align::align(&rendered, style).into_owned(),
         versions,
+        issues: Vec::new(),
     })
 }
 
@@ -2255,28 +2290,6 @@ fn array_is_multiline(array: &Array, source: &str) -> bool {
     })
 }
 
-fn value_has_comment(value: &Value, source: &str) -> bool {
-    decor_has_comment(value.decor(), source)
-        || match value {
-            Value::Array(array) => array_body_has_comment(array, source),
-            Value::InlineTable(table) => inline_body_has_comment(table, source),
-            _ => false,
-        }
-}
-
-pub(crate) fn array_body_has_comment(array: &Array, source: &str) -> bool {
-    raw_to_str(Some(array.trailing()), source).contains('#')
-        || array.iter().any(|value| value_has_comment(value, source))
-}
-
-fn inline_body_has_comment(table: &InlineTable, source: &str) -> bool {
-    raw_to_str(Some(table.trailing()), source).contains('#')
-        || table
-            .get_values()
-            .into_iter()
-            .any(|(path, value)| key_has_comment(&path, source) || value_has_comment(value, source))
-}
-
 struct InlineWidth {
     tab_width: usize,
     start: usize,
@@ -2399,31 +2412,6 @@ fn split_container_trailing(
 
     let split = suffix.find(['\n', '\r']).unwrap_or(suffix.len());
     suffix.split_off(split)
-}
-
-fn key_has_comment(path: &[&Key], source: &str) -> bool {
-    path.iter().any(|key| {
-        decor_has_comment(key.leaf_decor(), source) || decor_has_comment(key.dotted_decor(), source)
-    })
-}
-
-fn decor_has_comment(decor: &Decor, source: &str) -> bool {
-    raw_to_str(decor.prefix(), source).contains('#')
-        || raw_to_str(decor.suffix(), source).contains('#')
-}
-
-pub(crate) fn raw_to_str<'a>(raw: Option<&'a RawString>, source: &'a str) -> Cow<'a, str> {
-    let Some(raw) = raw else {
-        return Cow::Borrowed("");
-    };
-
-    if let Some(text) = raw.as_str() {
-        return Cow::Borrowed(text);
-    }
-    match raw.span() {
-        Some(span) => Cow::Borrowed(source.get(span).unwrap_or("")),
-        None => Cow::Borrowed(""),
-    }
 }
 
 /// Decor writes always allocate, so skip the ones that would not change anything.
@@ -5243,9 +5231,9 @@ mod tests {
                 "# fmt: off\n",
                 "kkk = \"1\"\n",
                 "# fmt: on\n",
-                "yyy = \"1\"\n",
                 "aaa = \"1\"\n",
                 "ddd = \"1\"\n",
+                "yyy = \"1\"\n",
             )
         );
     }

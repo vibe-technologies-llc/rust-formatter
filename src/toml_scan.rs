@@ -1,3 +1,7 @@
+use std::borrow::Cow;
+
+use toml_edit::{Array, Decor, InlineTable, Key, RawString, Value};
+
 /// The string state a line ends in, which is what decides whether the next
 /// line's `#` opens a comment or sits inside a multi-line string.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,6 +123,53 @@ pub(crate) fn lines(text: &str) -> impl Iterator<Item = (Split<'_>, Option<usize
         mode = next;
         (Split { raw, content }, equals, comment)
     })
+}
+
+pub(crate) fn raw_to_str<'a>(raw: Option<&'a RawString>, source: &'a str) -> Cow<'a, str> {
+    let Some(raw) = raw else {
+        return Cow::Borrowed("");
+    };
+
+    if let Some(text) = raw.as_str() {
+        return Cow::Borrowed(text);
+    }
+    match raw.span() {
+        Some(span) => Cow::Borrowed(source.get(span).unwrap_or("")),
+        None => Cow::Borrowed(""),
+    }
+}
+
+pub(crate) fn decor_has_comment(decor: &Decor, source: &str) -> bool {
+    raw_to_str(decor.prefix(), source).contains('#')
+        || raw_to_str(decor.suffix(), source).contains('#')
+}
+
+pub(crate) fn key_has_comment(path: &[&Key], source: &str) -> bool {
+    path.iter().any(|key| {
+        decor_has_comment(key.leaf_decor(), source) || decor_has_comment(key.dotted_decor(), source)
+    })
+}
+
+pub(crate) fn value_has_comment(value: &Value, source: &str) -> bool {
+    decor_has_comment(value.decor(), source)
+        || match value {
+            Value::Array(array) => array_body_has_comment(array, source),
+            Value::InlineTable(table) => inline_body_has_comment(table, source),
+            _ => false,
+        }
+}
+
+pub(crate) fn array_body_has_comment(array: &Array, source: &str) -> bool {
+    raw_to_str(Some(array.trailing()), source).contains('#')
+        || array.iter().any(|value| value_has_comment(value, source))
+}
+
+pub(crate) fn inline_body_has_comment(table: &InlineTable, source: &str) -> bool {
+    raw_to_str(Some(table.trailing()), source).contains('#')
+        || table
+            .get_values()
+            .into_iter()
+            .any(|(path, value)| key_has_comment(&path, source) || value_has_comment(value, source))
 }
 
 #[cfg(test)]

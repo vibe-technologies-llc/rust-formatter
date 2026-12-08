@@ -30,8 +30,7 @@ use crate::{
     semver::PartialVersion,
     toml_directive::Regions,
     toml_fmt::{
-        ManifestContext, TomlFormatOutput, format_toml, format_toml_with_versions,
-        owned_dep_requests,
+        ManifestContext, format_toml_output, format_toml_with_versions, owned_dep_requests,
     },
     toml_lint::{TomlIssue, toml_1_0_issues},
     toml_style::{TomlStyle, TomlVersion},
@@ -1132,10 +1131,7 @@ fn preview_toml(
         Some(lookup) => {
             format_toml_with_versions(&source.text, &options.toml_style, lookup, &context)
         }
-        None => format_toml(&source.text, &options.toml_style).map(|text| TomlFormatOutput {
-            text,
-            versions: Vec::new(),
-        }),
+        None => format_toml_output(&source.text, &options.toml_style),
     }
     .map_err(|err| Error::toml_parse(path, &source.text, &err))?;
 
@@ -1144,6 +1140,12 @@ fn preview_toml(
             .versions
             .into_iter()
             .map(|record| (path.to_path_buf(), record)),
+    );
+    findings.extend(
+        formatted
+            .issues
+            .into_iter()
+            .map(|issue| (path.to_path_buf(), issue)),
     );
 
     let formatted = formatted.text;
@@ -4044,10 +4046,7 @@ fn read_and_format_toml(
         Some(lookup) => {
             format_toml_with_versions(&source.text, &options.toml_style, lookup, job.context)
         }
-        None => format_toml(&source.text, &options.toml_style).map(|text| TomlFormatOutput {
-            text,
-            versions: Vec::new(),
-        }),
+        None => format_toml_output(&source.text, &options.toml_style),
     };
     let formatted = match formatted {
         Ok(formatted) => formatted,
@@ -4067,9 +4066,16 @@ fn read_and_format_toml(
             .map(|record| (path.to_path_buf(), record)),
     );
 
-    let formatted = formatted.text;
-
     let findings_before = notes.findings.len();
+
+    notes.findings.extend(
+        formatted
+            .issues
+            .into_iter()
+            .map(|issue| (path.to_path_buf(), issue)),
+    );
+
+    let formatted = formatted.text;
 
     if options.toml_style.toml_version == TomlVersion::V1_0 {
         notes.findings.extend(
@@ -4841,10 +4847,7 @@ pub fn format_stdin(
                 lookup as &dyn VersionLookup,
                 &context,
             ),
-            None => format_toml(source, &options.toml_style).map(|text| TomlFormatOutput {
-                text,
-                versions: Vec::new(),
-            }),
+            None => format_toml_output(source, &options.toml_style),
         }
         .map_err(|err| Error::toml_parse("<stdin>", source, &err))?;
 
@@ -4872,6 +4875,12 @@ pub fn format_stdin(
             .to_vec();
 
         warnings.extend(version_warnings(&versions, options));
+        warnings.extend(
+            formatted
+                .issues
+                .iter()
+                .map(|issue| issue_warning(&(name.clone(), issue.clone()))),
+        );
 
         return Ok(StdinOutput {
             text: formatted.text,

@@ -37,7 +37,10 @@ A change that weakens any of them is a bug, not a trade-off.
    on render (and can respell a shared key), so when its round-trip differs from the input the
    regions are re-read off the regrouped text. If any region's text changed, a line moved into,
    out of or within it and no rendering keeps both the region and the grouping, so the document is
-   returned as written (newlines normalized, final newline supplied, no version records).
+   returned as written (newlines normalized, final newline supplied, no version records) with a
+   `TomlIssue` on `TomlFormatOutput::issues` naming the first changed region's `# fmt: off` line.
+   The runner reports it like a TOML 1.0 lint finding (a warning in text and in the JSON
+   `warnings`; a file that reported one is not cached).
 2. Parse, then take everything span-based (frozen regions as a `Freeze`/`Guard`, dependency spans,
    `rust-version`) before `into_mut` drops the spans.
 3. Normalize keys: a shortened key changes what fits.
@@ -84,7 +87,15 @@ Every rewrite consults the `Guard` so frozen regions stay untouched.
   block further down moves with its entry, since a boundary drawn by a blank line would vanish
   under `--toml-max-blank-lines 0` and break the fixed point.
 - An entry a directive froze is a wall: it ends a run and opens the next in both sequences, since
-  sorting past it would carry the region away from the lines it was written against.
+  sorting past it would carry the region away from the lines it was written against. An entry that
+  is only touched in its leading prefix, where a region ends above a plain `key = value` line
+  (`Guard::seam`), is not a wall: it opens a run, and the prefix through the region's last line is
+  anchored to the run's head slot like a detached block. Sorting then moves that prefix to a
+  different key, so `sort_document` returns `Handoff`s and `Freeze::apply` moves the cover to the
+  key (or first dotted leaf) that now opens the run before the layout pass reads it. Headers and
+  dotted entries touched only this way are still walls.
+- Comment detection (`decor_has_comment`, `inline_body_has_comment`, ...) lives once in
+  `toml_scan`, shared by the sorter and the layout pass.
 - Style options live on `toml_style::TomlStyle`; cargo-aware orderings are `PACKAGE_ORDER`,
   `DEP_ORDER` and `TABLE_ORDER` there. `--style-guide` implements the Rust Style Guide's
   `Cargo.toml` chapter in full.

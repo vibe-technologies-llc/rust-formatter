@@ -227,6 +227,48 @@ fn targeting_toml_1_0_conflicts_with_expanding_inline_tables() {
         .code(2);
 }
 
+const REGROUP_ACROSS_REGION: &str = include_str!("fixtures/fmt_off_dotted_interleave.toml.in");
+
+#[test]
+fn a_document_left_as_written_across_a_region_says_so() {
+    let notes = styled_notes(REGROUP_ACROSS_REGION, &[]);
+
+    assert!(
+        notes.contains("style.toml:5:1: the document is left as written"),
+        "{notes}"
+    );
+    assert_eq!(styled(REGROUP_ACROSS_REGION, &[]), REGROUP_ACROSS_REGION);
+    assert_eq!(styled_notes("[a]\nb = 1\n", &[]), "");
+}
+
+#[test]
+fn a_document_left_as_written_across_a_region_says_so_in_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("style.toml");
+
+    std::fs::write(&path, REGROUP_ACROSS_REGION).unwrap();
+
+    let output = formatter()
+        .args(["--check", "--message-format", "json"])
+        .arg(&path)
+        .assert()
+        .code(0)
+        .get_output()
+        .stdout
+        .clone();
+    let envelope: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    let warnings = envelope["warnings"].as_array().unwrap();
+
+    assert_eq!(warnings.len(), 1, "{envelope}");
+    assert!(
+        warnings[0]
+            .as_str()
+            .unwrap()
+            .contains("style.toml:5:1: the document is left as written"),
+        "{envelope}"
+    );
+}
+
 // ------------------------------------------------------------------ keys
 
 #[test]

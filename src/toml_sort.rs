@@ -1,10 +1,11 @@
 use std::{cmp::Ordering, mem};
 
-use toml_edit::{Array, ArrayOfTables, Decor, InlineTable, Item, Key, KeyMut, Table, Value};
+use toml_edit::{Array, ArrayOfTables, Decor, InlineTable, Item, KeyMut, Table, Value};
 
 use crate::{
-    toml_directive::Guard,
-    toml_fmt::{array_body_has_comment, is_deps_section, raw_to_str},
+    toml_directive::{Guard, Handoff},
+    toml_fmt::is_deps_section,
+    toml_scan::{array_body_has_comment, inline_body_has_comment, raw_to_str},
     toml_style::{DEP_ORDER, PACKAGE_ORDER, PackageOrder, TABLE_ORDER, TomlStyle},
     version_sort::version_cmp,
 };
@@ -78,13 +79,34 @@ fn style_guide_rank(key: &str) -> usize {
     }
 }
 
-pub(crate) fn sort_document(root: &mut Table, source: &str, style: &TomlStyle, guard: Guard<'_>) {
-    walk(root, Section::Root, source, style, guard);
+pub(crate) fn sort_document(
+    root: &mut Table,
+    source: &str,
+    style: &TomlStyle,
+    guard: Guard<'_>,
+) -> Vec<Handoff> {
+    let mut trail = Trail::default();
+
+    walk(root, Section::Root, source, style, guard, &mut trail);
+    trail.handoffs
 }
 
-fn walk(table: &mut Table, section: Section, source: &str, style: &TomlStyle, guard: Guard<'_>) {
+#[derive(Default)]
+struct Trail {
+    path: Vec<(Box<str>, usize)>,
+    handoffs: Vec<Handoff>,
+}
+
+fn walk(
+    table: &mut Table,
+    section: Section,
+    source: &str,
+    style: &TomlStyle,
+    guard: Guard<'_>,
+    trail: &mut Trail,
+) {
     if let Some(rule) = rule_for(section, style) {
-        reorder(table, source, style, rule, guard);
+        reorder(table, source, style, rule, guard, trail);
     }
 
     for (key, item) in table.iter_mut() {
@@ -98,7 +120,16 @@ fn walk(table: &mut Table, section: Section, source: &str, style: &TomlStyle, gu
             Item::Table(child) => {
                 let child_section = descend(section, name, false);
 
-                walk(child, child_section, source, style, guard.child(name, 0));
+                trail.path.push((Box::from(name), 0));
+                walk(
+                    child,
+                    child_section,
+                    source,
+                    style,
+                    guard.child(name, 0),
+                    trail,
+                );
+                trail.path.pop();
             }
             Item::ArrayOfTables(children) => {
                 if style.sort_targets
@@ -111,13 +142,16 @@ fn walk(table: &mut Table, section: Section, source: &str, style: &TomlStyle, gu
 
                 let child_section = descend(section, name, true);
                 for (index, child) in children.iter_mut().enumerate() {
+                    trail.path.push((Box::from(name), index));
                     walk(
                         child,
                         child_section,
                         source,
                         style,
                         guard.child(name, index),
+                        trail,
                     );
+                    trail.path.pop();
                 }
             }
             Item::None => {}
@@ -134,7 +168,7 @@ fn walk_value(value: &mut Value, section: Section, name: &str, source: &str, sty
             let inner = descend(section, name, false);
 
             if let Some(rule) = rule_for(inner, style)
-                && !inline_table_has_comment(table, source)
+                && !inline_body_has_comment(table, source)
             {
                 reorder_inline(table, rule);
             }
@@ -236,7 +270,14 @@ impl Permutation {
     }
 }
 
-fn reorder(table: &mut Table, source: &str, style: &TomlStyle, rule: Rule, guard: Guard<'_>) {
+fn reorder(
+    table: &mut Table,
+    source: &str,
+    style: &TomlStyle,
+    rule: Rule,
+    guard: Guard<'_>,
+    trail: &mut Trail,
+) {
     let names: Vec<String> = table.iter().map(|(name, _)| name.to_owned()).collect();
 
     if names.len() < 2 {
@@ -244,13 +285,25 @@ fn reorder(table: &mut Table, source: &str, style: &TomlStyle, rule: Rule, guard
     }
 
     let borrowed: Vec<&str> = names.iter().map(String::as_str).collect();
+    let seams = seams_of(table, guard);
+
     let walls: Vec<&str> = borrowed
         .iter()
         .copied()
-        .filter(|name| guard.touched(name))
+        .zip(&seams)
+        .filter(|(name, seam)| seam.is_none() && guard.touched(name))
+        .map(|(name, _)| name)
         .collect();
 
-    let permutation = run_order(table, source, &borrowed, rule, style.sort_grouped, &walls);
+    let permutation = run_order(
+        table,
+        source,
+        &borrowed,
+        rule,
+        style.sort_grouped,
+        &walls,
+        &seams,
+    );
 
     if permutation.is_identity() {
         return;
@@ -258,7 +311,14 @@ fn reorder(table: &mut Table, source: &str, style: &TomlStyle, rule: Rule, guard
 
     let mut blanks = Vec::new();
 
-    take_body_blanks(table, source, &walls, &permutation.heads, &mut blanks);
+    take_body_blanks(
+        table,
+        source,
+        &walls,
+        &permutation.heads,
+        &seams,
+        &mut blanks,
+    );
 
     let leading_comment = if table.is_dotted() && permutation.order[0] != 0 {
         take_first_leaf_comment(table, source)
@@ -276,6 +336,8 @@ fn reorder(table: &mut Table, source: &str, style: &TomlStyle, rule: Rule, guard
         }
     }
     slots.sort_by_key(|(position, _)| *position);
+
+    record_handoffs(&names, &permutation, &seams, trail);
 
     let mut taken = Vec::with_capacity(names.len());
 
@@ -304,6 +366,48 @@ fn reorder(table: &mut Table, source: &str, style: &TomlStyle, rule: Rule, guard
     }
 }
 
+fn seams_of(table: &Table, guard: Guard<'_>) -> Vec<Option<usize>> {
+    let entries: Vec<(&str, &Item)> = table.iter().collect();
+
+    entries
+        .iter()
+        .enumerate()
+        .map(|(index, (name, item))| {
+            if table.is_dotted() || !matches!(item, Item::Value(_)) {
+                return None;
+            }
+
+            let run_is_plain = entries[index + 1..]
+                .iter()
+                .take_while(|(name, _)| !guard.touched(name))
+                .all(|(_, item)| !is_dotted_table(item));
+
+            guard.seam(name).filter(|_| run_is_plain)
+        })
+        .collect()
+}
+
+fn is_dotted_table(item: &Item) -> bool {
+    matches!(item, Item::Table(table) if table.is_dotted())
+}
+
+fn record_handoffs(
+    names: &[String],
+    permutation: &Permutation,
+    seams: &[Option<usize>],
+    trail: &mut Trail,
+) {
+    for (at, seam) in seams.iter().enumerate() {
+        let opener = permutation.order[at];
+
+        if seam.is_some() && opener != at {
+            trail
+                .handoffs
+                .push(Handoff::new(&trail.path, &names[at], &names[opener]));
+        }
+    }
+}
+
 fn run_order(
     table: &Table,
     source: &str,
@@ -311,6 +415,7 @@ fn run_order(
     rule: Rule,
     grouped: bool,
     walls: &[&str],
+    seams: &[Option<usize>],
 ) -> Permutation {
     let mut order: Vec<usize> = (0..names.len()).collect();
     let mut heads = vec![false; names.len()];
@@ -328,7 +433,8 @@ fn run_order(
                 continue;
             }
 
-            let starts = !open || (grouped && opens_group(table, name, source));
+            let starts =
+                !open || seams[index].is_some() || (grouped && opens_group(table, name, source));
 
             open = true;
             heads[index] = starts;
@@ -400,35 +506,6 @@ fn collect_subtree_headers<'a>(table: &'a Table, out: &mut Vec<&'a Table>) {
     for (_, item) in table {
         collect_headers(item, out);
     }
-}
-
-fn inline_table_has_comment(table: &InlineTable, source: &str) -> bool {
-    raw_to_str(Some(table.trailing()), source).contains('#')
-        || table
-            .iter()
-            .any(|(_, value)| value_has_comment(value, source))
-        || table
-            .get_values()
-            .into_iter()
-            .any(|(path, _)| path.iter().any(|key| key_has_comment(key, source)))
-}
-
-fn value_has_comment(value: &Value, source: &str) -> bool {
-    decor_has_comment(value.decor(), source)
-        || match value {
-            Value::Array(array) => array_body_has_comment(array, source),
-            Value::InlineTable(table) => inline_table_has_comment(table, source),
-            _ => false,
-        }
-}
-
-fn key_has_comment(key: &Key, source: &str) -> bool {
-    decor_has_comment(key.leaf_decor(), source) || decor_has_comment(key.dotted_decor(), source)
-}
-
-fn decor_has_comment(decor: &Decor, source: &str) -> bool {
-    raw_to_str(decor.prefix(), source).contains('#')
-        || raw_to_str(decor.suffix(), source).contains('#')
 }
 
 fn reorder_inline(table: &mut InlineTable, rule: Rule) {
@@ -552,7 +629,7 @@ fn take_subtree_slots(table: &mut Table, source: &str, head: Option<isize>, out:
     if !table.is_dotted()
         && let Some(position) = table.position()
     {
-        let anchored = take_anchored(table.decor_mut(), source, head == Some(position));
+        let anchored = take_anchored(table.decor_mut(), source, head == Some(position), 0);
 
         out.push((position, anchored));
     }
@@ -591,13 +668,14 @@ fn take_body_blanks(
     source: &str,
     skip: &[&str],
     heads: &[bool],
+    seams: &[Option<usize>],
     out: &mut Vec<String>,
 ) {
-    for ((key, item), &head) in table.iter_mut().zip(heads) {
+    for (((key, item), &head), seam) in table.iter_mut().zip(heads).zip(seams) {
         let mut pending_head = head;
 
         if !skip.contains(&key.get()) {
-            take_line_blanks(key, item, source, &mut pending_head, out);
+            take_line_blanks(key, item, source, &mut pending_head, seam.unwrap_or(0), out);
         }
     }
 }
@@ -607,13 +685,19 @@ fn take_line_blanks(
     item: &mut Item,
     source: &str,
     head: &mut bool,
+    seam: usize,
     out: &mut Vec<String>,
 ) {
     match item {
-        Item::Value(_) => out.push(take_anchored(key.leaf_decor_mut(), source, mem::take(head))),
+        Item::Value(_) => out.push(take_anchored(
+            key.leaf_decor_mut(),
+            source,
+            mem::take(head),
+            seam,
+        )),
         Item::Table(child) if child.is_dotted() => {
             for (key, item) in child.iter_mut() {
-                take_line_blanks(key, item, source, head, out);
+                take_line_blanks(key, item, source, head, seam, out);
             }
         }
         Item::Table(_) | Item::ArrayOfTables(_) | Item::None => {}
@@ -672,10 +756,14 @@ fn split_detached(prefix: &str) -> (&str, &str) {
     prefix.split_at(detached)
 }
 
-fn take_anchored(decor: &mut Decor, source: &str, head: bool) -> String {
+fn take_anchored(decor: &mut Decor, source: &str, head: bool, seam: usize) -> String {
     let prefix = raw_to_str(decor.prefix(), source).into_owned();
     let (anchored, rest) = if head {
-        split_detached(&prefix)
+        let detached = split_detached(&prefix).0.len();
+
+        prefix
+            .split_at_checked(detached.max(seam))
+            .unwrap_or_else(|| split_detached(&prefix))
     } else {
         split_blanks(&prefix)
     };
@@ -751,12 +839,12 @@ mod tests {
         style
     }
 
-    /// `sort_document` alone, with no layout pass over it, so what is asserted
-    /// is the permutation rather than the formatter's rendering of it.
     fn sorted(source: &str, style: &TomlStyle) -> String {
         let mut doc: DocumentMut = source.parse().expect("test input parses");
 
-        sort_document(doc.as_table_mut(), source, style, Guard::default());
+        let handoffs = sort_document(doc.as_table_mut(), source, style, Guard::default());
+
+        assert!(handoffs.is_empty());
         doc.to_string()
     }
 
@@ -1228,6 +1316,90 @@ mod tests {
     }
 
     #[test]
+    fn entries_after_a_region_are_sorted_and_the_region_is_kept() {
+        let source = concat!(
+            "[dependencies]\n",
+            "# fmt: off\n",
+            "mmm   =   \"2\"\n",
+            "# fmt: on\n",
+            "zzz = \"1\"\n",
+            "aaa = \"3\"\n",
+        );
+        let style = style(|style| style.sort_deps = true);
+
+        let once = format_toml(source, &style).expect("formats");
+        let twice = format_toml(&once, &style).expect("formats again");
+
+        assert_eq!(
+            once,
+            concat!(
+                "[dependencies]\n",
+                "# fmt: off\n",
+                "mmm   =   \"2\"\n",
+                "# fmt: on\n",
+                "aaa = \"3\"\n",
+                "zzz = \"1\"\n",
+            )
+        );
+        assert_eq!(twice, once);
+    }
+
+    #[test]
+    fn a_comment_only_region_above_a_run_stays_above_it() {
+        let source = concat!(
+            "[dependencies]\n",
+            "yyy = \"1\"\n",
+            "bbb = \"2\"\n",
+            "# fmt: off\n",
+            "#   kept   as   written\n",
+            "# fmt: on\n",
+            "# about zzz\n",
+            "zzz = \"1\"\n",
+            "aaa = \"3\"\n",
+        );
+        let style = style(|style| style.sort_deps = true);
+
+        let once = format_toml(source, &style).expect("formats");
+        let twice = format_toml(&once, &style).expect("formats again");
+
+        assert_eq!(
+            once,
+            concat!(
+                "[dependencies]\n",
+                "bbb = \"2\"\n",
+                "yyy = \"1\"\n",
+                "# fmt: off\n",
+                "#   kept   as   written\n",
+                "# fmt: on\n",
+                "aaa = \"3\"\n",
+                "# about zzz\n",
+                "zzz = \"1\"\n",
+            )
+        );
+        assert_eq!(twice, once);
+    }
+
+    #[test]
+    fn a_run_with_a_dotted_entry_after_a_region_is_left_in_order() {
+        let source = concat!(
+            "[dependencies]\n",
+            "# fmt: off\n",
+            "mmm   =   \"2\"\n",
+            "# fmt: on\n",
+            "zzz = \"1\"\n",
+            "aaa.version = \"3\"\n",
+            "aaa.features = []\n",
+        );
+        let style = style(|style| style.sort_deps = true);
+
+        let once = format_toml(source, &style).expect("formats");
+        let twice = format_toml(&once, &style).expect("formats again");
+
+        assert_eq!(once, source);
+        assert_eq!(twice, once);
+    }
+
+    #[test]
     fn a_document_with_no_directives_sorts_across_the_whole_table() {
         let source = "[dependencies]\nzzz = \"1\"\nmmm = \"2\"\naaa = \"3\"\n";
         let out = format_toml(source, &style(|style| style.sort_deps = true)).expect("formats");
@@ -1265,7 +1437,15 @@ mod tests {
         let table = doc["dependencies"].as_table().expect("a table");
         let names: Vec<&str> = table.iter().map(|(name, _)| name).collect();
 
-        let permutation = run_order(table, source, &names, Rule::Version, true, &[]);
+        let permutation = run_order(
+            table,
+            source,
+            &names,
+            Rule::Version,
+            true,
+            &[],
+            &vec![None; names.len()],
+        );
 
         assert_eq!(
             permutation,

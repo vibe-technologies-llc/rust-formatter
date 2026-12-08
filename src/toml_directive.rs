@@ -190,6 +190,23 @@ pub(crate) struct Frozen {
     children: HashMap<Box<str>, Vec<Frozen>>,
 }
 
+impl Frozen {
+    fn untouched() -> Self {
+        Self {
+            own: false,
+            prefix: None,
+            keyed: false,
+            touched: false,
+            children: HashMap::new(),
+        }
+    }
+
+    fn release_prefix(&mut self) -> Option<Cover> {
+        self.touched = false;
+        self.prefix.take()
+    }
+}
+
 /// The whole document's freeze map.
 #[derive(Debug)]
 pub(crate) struct Freeze {
@@ -217,6 +234,56 @@ impl Freeze {
 
     pub(crate) fn trailing(&self) -> Option<Cover> {
         self.trailing
+    }
+
+    pub(crate) fn apply(&mut self, handoffs: Vec<Handoff>) {
+        for handoff in handoffs {
+            let Some(parent) = handoff.parent(&mut self.root) else {
+                continue;
+            };
+            let Some(cover) = parent
+                .children
+                .get_mut(&handoff.from)
+                .and_then(|nodes| nodes.first_mut())
+                .and_then(Frozen::release_prefix)
+            else {
+                continue;
+            };
+
+            let mut node = Frozen::untouched();
+
+            node.prefix = Some(cover);
+            node.touched = true;
+            parent.children.insert(handoff.to, vec![node]);
+        }
+    }
+}
+
+/// A run's leading prefix, which a sort moved from the entry it was written
+/// above to the entry that now opens the run, so the freeze map has to follow.
+#[derive(Debug)]
+pub(crate) struct Handoff {
+    path: Vec<(Box<str>, usize)>,
+    from: Box<str>,
+    to: Box<str>,
+}
+
+impl Handoff {
+    pub(crate) fn new(path: &[(Box<str>, usize)], from: &str, to: &str) -> Self {
+        Self {
+            path: path.to_vec(),
+            from: Box::from(from),
+            to: Box::from(to),
+        }
+    }
+
+    fn parent<'a>(&self, root: &'a mut Frozen) -> Option<&'a mut Frozen> {
+        let mut node = root;
+
+        for (name, index) in &self.path {
+            node = node.children.get_mut(name)?.get_mut(*index)?;
+        }
+        Some(node)
     }
 }
 
@@ -252,6 +319,19 @@ impl<'a> Guard<'a> {
 
     pub(crate) fn touched(self, key: &str) -> bool {
         self.entry(key).iter().any(|node| node.touched)
+    }
+
+    pub(crate) fn seam(self, key: &str) -> Option<usize> {
+        let [node] = self.entry(key) else {
+            return None;
+        };
+
+        if node.own || node.keyed || !node.children.is_empty() {
+            return None;
+        }
+        node.prefix
+            .filter(|cover| !cover.beyond)
+            .map(|cover| cover.to)
     }
 
     fn entry(self, key: &str) -> &'a [Frozen] {

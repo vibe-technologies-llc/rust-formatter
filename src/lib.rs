@@ -60,7 +60,9 @@ pub use selection::{
     resolve as resolve_selection,
 };
 pub use semver::{PartialVersion, Requirement, Unpinnable};
-pub use toml_fmt::{ManifestContext, TomlFormatOutput, format_toml, format_toml_with_versions};
+pub use toml_fmt::{
+    ManifestContext, TomlFormatOutput, format_toml, format_toml_output, format_toml_with_versions,
+};
 pub use toml_lint::{TomlIssue, toml_1_0_issues};
 pub use toml_style::{
     ArrayStyle, IndentSpec, InlineTableStyle, PackageOrder, Spacing, TomlIndent, TomlStyle,
