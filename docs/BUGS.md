@@ -156,21 +156,6 @@ Wrong output, lost content, crashes and unsafe behaviour in code that ships. Fou
   - Done when: a test stages DIRTY, rewrites the working file to CLEAN, and asserts
     `--staged --check` exits 1.
 
-- [builder] **The `$HOME` boundary compares an uncanonicalised `HOME`** (low)
-  - Where: `src/detector.rs:271-278`, `src/cargo_config.rs:183-188`.
-  - What goes wrong: with `/home` a symlink to `/var/home`, the canonical ancestors never match
-    `HOME`, so a stray `~/Cargo.toml` owns every scratch directory below it. The README says the
-    search never reaches `$HOME`.
-  - Fix: canonicalise the home directory once in `Boundary`.
-  - Done when: a `Boundary::with_home` test with a symlinked home stops there.
-
-- [builder] **`collapse_targets` is quadratic in explicit paths** (low)
-  - Where: `src/selection.rs:437-444`, `:468-487`.
-  - What goes wrong: `rust-formatter $(git ls-files '*.rs')` over tens of thousands of files makes
-    hundreds of millions of path comparisons.
-  - Fix: the list is sorted, so compare each candidate only with its possible ancestors.
-  - Done when: a 30k-path `--list-files` run is linear in a benchmark.
-
 ## Configuration
 
 - [architect] **`unset-config` from any layer beats a typed `--config`** (medium)
