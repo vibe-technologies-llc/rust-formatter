@@ -99,28 +99,6 @@ Wrong output, lost content, crashes and unsafe behaviour in code that ships. Fou
 
 ## Runs, errors and panics
 
-- [architect] **A panic loses results or kills the run** (medium)
-  - Where: `Cargo.toml` `[profile.release]` `panic = "abort"`; `src/pool.rs:72-90` (the calling
-    thread runs `work` with no `catch_unwind`; a joined panic discards the worker's state);
-    `src/runner.rs:1375-1381`.
-  - What goes wrong: in a release build any worker panic aborts the process with SIGABRT and no
-    report, which makes `Error::ThreadPanicked` and the poison handling dead code. In a debug build a
-    panic on the calling thread exits 101 past the JSON envelope, and a panic on a worker drops the
-    `changed` outcomes and cache fingerprints of files it had already rewritten.
-  - Fix: choose one policy. Either unwind in release and wrap each job in `catch_unwind` so state
-    survives and the panic is reported per file, or keep `abort` and delete the unwinding machinery,
-    documenting that a panic is fatal.
-  - Done when: a pool test with a panicking job at `workers = 1` and `workers > 1` gets the chosen
-    outcome, and a release-mode test pins the exit behaviour.
-
-- [builder] **Outcomes of files already rewritten are dropped when a later step fails** (low)
-  - Where: `src/runner.rs:1409-1476` (`path_attribute_modules(..)?`, `prepare_rust_plan(..)?` after
-    the pool), `src/runner.rs:2872` (`write_chunk(..)?` drops earlier chunks' `changed`).
-  - What goes wrong: a spawn failure after 300 rewrites reports one error and exit 2, but no
-    outcomes, no counts and no cache records, so `--restage` never sees those files.
-  - Fix: turn those failures into entries in `errors` and still return the accumulated outcome.
-  - Done when: a test with a failing second spawn (rustfmt shim) still reports the rewritten files.
-
 - [builder] **Unverified files count as clean, and unreadable files in JSON check exit 1** (low)
   - Where: `src/runner.rs:2557-2560`, `:2925-2928` (`unconfirmed` only feeds `record_clean`),
     `:2514-2519` (`check_one` returns `NeedsFormatting` for an unreadable file), `:2883-2890`
@@ -143,6 +121,24 @@ Wrong output, lost content, crashes and unsafe behaviour in code that ships. Fou
   - Fix: on a write error, still wait and prefer the child's stderr (or feed stdin from a thread).
     Add a deadline that kills the child, or document that there is none.
   - Done when: a shim that exits at once on a 100 KiB stdin yields its own message.
+
+- [builder] **A caught panic still prints Rust's default message on stderr** (low)
+  - Where: `src/main.rs`, `src/bin/cargo-rust-formatter.rs` (no panic hook); `pool::catch`.
+  - What goes wrong: a panic is now caught and reported per file (`format-panicked`), but the
+    default hook has already written `thread '..' panicked at ..` to stderr, so
+    `--message-format json` breaks its "stderr stays empty" promise and text mode shows the panic
+    twice.
+  - Fix: install a panic hook in both binaries that records the message and location for the catch
+    site to report, and prints nothing itself (or only under `RUST_BACKTRACE`).
+  - Done when: a binary-level JSON run that panics leaves stderr empty.
+
+- [builder] **A failed rustfmt chunk under `--check` drops earlier chunks' findings** (low)
+  - Where: `src/runner.rs` `check_chunks`, `check_chunks_by_text`.
+  - What goes wrong: one chunk whose rustfmt invocation fails returns early, so files an earlier
+    chunk of the same job found unformatted are not reported, and `--check` can exit 2 without
+    listing them.
+  - Fix: record the failing chunk as an error and keep the findings, as `write_chunks` now does.
+  - Done when: a shim that fails on the second chunk still reports the first chunk's findings.
 
 ## Selection and git
 
