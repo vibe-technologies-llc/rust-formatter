@@ -119,18 +119,6 @@ Wrong output, lost content, crashes and unsafe behaviour in code that ships. Fou
 
 ## Selection and git
 
-- [architect] **`--staged --check` judges the working tree, not the staged blob** (medium)
-  - Where: `src/git.rs:346-371`, `:189-196`, `src/selection.rs:313-318`, `src/lib.rs:212-222`.
-  - What goes wrong: stage an unformatted file, then let format-on-save fix the working copy without
-    staging it. `--staged --check` sees clean bytes and exits 0, and the hook commits the unformatted
-    blob. In restage mode a drifted file is formatted only in the working tree.
-  - Fix: for drifted paths under `--check` or restage, evaluate the index blob (`git show :path`) or
-    fail the run.
-  - Done when: a test stages DIRTY, rewrites the working file to CLEAN, and asserts
-    `--staged --check` exits 1.
-
-## Configuration
-
 - [architect] **`unset-config` from any layer beats a typed `--config`** (medium)
   - Where: `src/cli.rs:1640-1652`, `src/settings.rs:408-413`.
   - What goes wrong: a repository's `unset-config = ["imports_granularity"]` silently drops
