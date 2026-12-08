@@ -869,6 +869,20 @@ fn every_style_flag_survives_a_second_pass() {
     assert_eq!(styled(&once, &args), once, "not a fixed point:\n{once}");
 }
 
+const DOTTED_KEYS_ALIGNED: &str = include_str!("fixtures/dotted_keys_aligned.toml.in");
+
+#[test]
+fn aligned_indented_reaches_a_fixed_point_over_dotted_keys_in_one_pass() {
+    let args = ["--preset", "aligned-indented"];
+    let once = styled(DOTTED_KEYS_ALIGNED, &args);
+
+    assert_eq!(
+        once,
+        "[t]\n    a.b.c = 1\n    a.b.d = 2\n    in    = {type.name = \"cat\", type.color = \"blue\"}\n"
+    );
+    assert_eq!(styled(&once, &args), once, "not a fixed point:\n{once}");
+}
+
 // ------------------------------------------------------------ width and layout
 
 #[test]

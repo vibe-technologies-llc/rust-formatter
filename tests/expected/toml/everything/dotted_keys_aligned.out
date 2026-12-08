@@ -1,0 +1,4 @@
+[t]
+a.b.c = 1
+a.b.d = 2
+in = { type.color = "blue", type.name = "cat" }
