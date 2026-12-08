@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 
-use toml_edit::{Array, ArrayOfTables, Decor, InlineTable, Item, Table, Value};
+use toml_edit::{Array, ArrayOfTables, Decor, InlineTable, Item, Key, Table, Value};
 
 use crate::{
     toml_directive::Guard,
@@ -133,7 +133,9 @@ fn walk_value(value: &mut Value, section: Section, name: &str, source: &str, sty
         Value::InlineTable(table) => {
             let inner = descend(section, name, false);
 
-            if let Some(rule) = rule_for(inner, style) {
+            if let Some(rule) = rule_for(inner, style)
+                && !inline_table_has_comment(table, source)
+            {
                 reorder_inline(table, rule);
             }
             for (key, child) in table.iter_mut() {
@@ -226,20 +228,16 @@ fn reorder(table: &mut Table, source: &str, style: &TomlStyle, rule: Rule, guard
         return;
     }
 
-    // Vertical spacing is positional, not entry-owned: the blank above a body
-    // line and the blanks between header blocks belong to the slot rather than
-    // to whichever entry happened to sit there, so they are lifted off before
-    // the permutation and put back afterwards. A comment block still travels
-    // with the entry it introduces.
-    //
-    // A walled entry is left out of both lists. Its own subtree's positions are
-    // not always a contiguous run — a document may write `[a.b]` above `[a]` —
-    // so redistributing them would hand its header someone else's slot and carry
-    // the frozen lines somewhere they were not written.
     let mut blanks = Vec::new();
 
     body_blanks(table, source, &walls, &mut blanks);
     set_body_blanks(table, source, &walls, &mut std::iter::repeat(String::new()));
+
+    let leading_comment = if table.is_dotted() && order[0] != 0 {
+        take_first_leaf_comment(table, source)
+    } else {
+        None
+    };
 
     let mut slots = Vec::new();
 
@@ -264,6 +262,10 @@ fn reorder(table: &mut Table, source: &str, style: &TomlStyle, rule: Rule, guard
     }
 
     set_body_blanks(table, source, &walls, &mut blanks.into_iter());
+
+    if let Some(comment) = leading_comment {
+        put_first_leaf_comment(table, source, &comment);
+    }
 
     let mut slots = slots.into_iter();
     for (key, item) in table.iter_mut() {
@@ -312,10 +314,6 @@ fn run_order(
     order
 }
 
-/// Whether a blank line opens the block this entry renders. An implicit table
-/// carries no decor of its own — `[package.metadata.docs.rs]` with no `[package]`
-/// above it — so the blank has to be read off the first header its subtree
-/// actually writes, not off the entry.
 fn entry_starts_group(table: &Table, name: &str, item: &Item, source: &str) -> bool {
     match item {
         Item::Table(child) if child.is_dotted() => {
@@ -339,6 +337,35 @@ fn entry_starts_group(table: &Table, name: &str, item: &Item, source: &str) -> b
     }
 }
 
+fn inline_table_has_comment(table: &InlineTable, source: &str) -> bool {
+    raw_to_str(Some(table.trailing()), source).contains('#')
+        || table
+            .iter()
+            .any(|(_, value)| value_has_comment(value, source))
+        || table
+            .get_values()
+            .into_iter()
+            .any(|(path, _)| path.iter().any(|key| key_has_comment(key, source)))
+}
+
+fn value_has_comment(value: &Value, source: &str) -> bool {
+    decor_has_comment(value.decor(), source)
+        || match value {
+            Value::Array(array) => array_body_has_comment(array, source),
+            Value::InlineTable(table) => inline_table_has_comment(table, source),
+            _ => false,
+        }
+}
+
+fn key_has_comment(key: &Key, source: &str) -> bool {
+    decor_has_comment(key.leaf_decor(), source) || decor_has_comment(key.dotted_decor(), source)
+}
+
+fn decor_has_comment(decor: &Decor, source: &str) -> bool {
+    raw_to_str(decor.prefix(), source).contains('#')
+        || raw_to_str(decor.suffix(), source).contains('#')
+}
+
 fn reorder_inline(table: &mut InlineTable, rule: Rule) {
     let names: Vec<String> = table.iter().map(|(name, _)| name.to_owned()).collect();
 
@@ -353,8 +380,6 @@ fn reorder_inline(table: &mut InlineTable, rule: Rule) {
         return;
     }
 
-    // An inline table renders in map order and the layout pass rewrites every
-    // separator, so the permutation alone is the whole rewrite here.
     let mut taken = Vec::with_capacity(order.len());
 
     for &index in &order {
@@ -537,20 +562,71 @@ fn set_body_blanks(
     }
 }
 
-/// The run of newlines a prefix opens with. One newline is the line the entry
-/// sits on, so anything beyond the first is a blank line above it.
+fn split_blanks(prefix: &str) -> (&str, &str) {
+    let mut rest = prefix;
+
+    loop {
+        let body = rest.trim_start_matches([' ', '\t']);
+
+        match body.strip_prefix(['\n', '\r']) {
+            Some(after) => rest = after,
+            None => break,
+        }
+    }
+    prefix.split_at(prefix.len() - rest.len())
+}
+
 fn leading_blanks(decor: &Decor, source: &str) -> String {
     let prefix = raw_to_str(decor.prefix(), source);
-    let body = prefix.trim_start_matches(['\n', '\r']);
-    prefix[..prefix.len() - body.len()].to_owned()
+
+    split_blanks(&prefix).0.to_owned()
 }
 
 fn set_leading_blanks(decor: &mut Decor, source: &str, blanks: &str) {
     let current = raw_to_str(decor.prefix(), source);
-    let updated = format!("{blanks}{}", current.trim_start_matches(['\n', '\r']));
+    let updated = format!("{blanks}{}", split_blanks(&current).1);
+
     if current != updated {
         decor.set_prefix(updated);
     }
+}
+
+fn with_first_leaf<R>(table: &mut Table, apply: impl FnOnce(&mut Decor) -> R) -> Option<R> {
+    let (mut key, item) = table.iter_mut().next()?;
+
+    match item {
+        Item::Value(_) => Some(apply(key.leaf_decor_mut())),
+        Item::Table(child) if child.is_dotted() => with_first_leaf(child, apply),
+        _ => None,
+    }
+}
+
+fn take_first_leaf_comment(table: &mut Table, source: &str) -> Option<String> {
+    with_first_leaf(table, |decor| {
+        let prefix = raw_to_str(decor.prefix(), source).into_owned();
+        let (blanks, comment) = split_blanks(&prefix);
+
+        if !comment.contains('#') {
+            return None;
+        }
+
+        let blanks = blanks.to_owned();
+        let comment = comment.to_owned();
+
+        decor.set_prefix(blanks);
+        Some(comment)
+    })
+    .flatten()
+}
+
+fn put_first_leaf_comment(table: &mut Table, source: &str, comment: &str) {
+    with_first_leaf(table, |decor| {
+        let prefix = raw_to_str(decor.prefix(), source).into_owned();
+        let (blanks, rest) = split_blanks(&prefix);
+        let updated = format!("{blanks}{comment}{rest}");
+
+        decor.set_prefix(updated);
+    });
 }
 
 #[cfg(test)]

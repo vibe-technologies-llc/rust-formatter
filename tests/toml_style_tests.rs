@@ -341,6 +341,102 @@ fn grouping_is_only_honoured_on_request() {
 }
 
 #[test]
+fn sorting_leaves_a_commented_inline_table_in_place() {
+    let source = concat!(
+        "[dependencies]\n",
+        "dep = {\n",
+        "    features = [\"a\"], # about features\n",
+        "    version = \"1\", # about version\n",
+        "    path = \"p\" # about path\n",
+        "}\n",
+    );
+
+    for flags in [["--sort-dep-fields"], ["--sort-deps"], ["--sort-keys"]] {
+        let out = styled(source, &flags);
+
+        assert_eq!(out, source, "{flags:?}");
+        assert_eq!(styled(&out, &flags), out, "{flags:?}");
+    }
+}
+
+#[test]
+fn sorting_still_orders_an_inline_table_without_a_comment() {
+    let out = styled(
+        "[dependencies]\ndep = { features = [\"a\"], version = \"1\" }\n",
+        &["--sort-dep-fields"],
+    );
+
+    assert_eq!(
+        out,
+        "[dependencies]\ndep = { version = \"1\", features = [\"a\"] }\n"
+    );
+}
+
+#[test]
+fn reordering_a_dotted_dependency_keeps_its_comment_above_it() {
+    let source = "[dependencies]\n# about x\nx.features = [\"a\"]\nx.version = \"1\"\n";
+    let expected = "[dependencies]\n# about x\nx.version = \"1\"\nx.features = [\"a\"]\n";
+    let out = styled(source, &["--sort-dep-fields"]);
+
+    assert_eq!(out, expected);
+    assert_eq!(styled(&out, &["--sort-dep-fields"]), out);
+}
+
+#[test]
+fn reordering_a_dotted_dependency_keeps_the_blank_line_above_its_comment() {
+    let source = concat!(
+        "[dependencies]\n",
+        "a = \"1\"\n",
+        "\n",
+        "# about x\n",
+        "x.features = [\"a\"]\n",
+        "x.version = \"1\"\n",
+    );
+    let expected = concat!(
+        "[dependencies]\n",
+        "a = \"1\"\n",
+        "\n",
+        "# about x\n",
+        "x.version = \"1\"\n",
+        "x.features = [\"a\"]\n",
+    );
+    let flags = ["--sort-dep-fields", "--sort-deps"];
+
+    let out = styled(source, &flags);
+
+    assert_eq!(out, expected);
+    assert_eq!(styled(&out, &flags), out);
+}
+
+#[test]
+fn a_whitespace_only_line_is_a_blank_line_for_sorting() {
+    let empty = "[dependencies]\nzzz = \"1\"\n\naaa = \"2\"\n";
+
+    for blank in ["  ", "\t", " \t "] {
+        let source = format!("[dependencies]\nzzz = \"1\"\n{blank}\naaa = \"2\"\n");
+        let out = styled(&source, &["--sort-deps"]);
+
+        assert_eq!(out, styled(empty, &["--sort-deps"]), "{blank:?}");
+        assert_eq!(styled(&out, &["--sort-deps"]), out, "{blank:?}");
+    }
+}
+
+#[test]
+fn a_whitespace_only_line_separates_groups() {
+    let flags = ["--sort-deps", "--sort-grouped"];
+    let empty = "[dependencies]\nzzz = \"1\"\nmmm = \"2\"\n\nbbb = \"3\"\naaa = \"4\"\n";
+    let expected = "[dependencies]\nmmm = \"2\"\nzzz = \"1\"\n\naaa = \"4\"\nbbb = \"3\"\n";
+
+    for blank in ["  ", "\t", " \t "] {
+        let source = empty.replace("\n\n", &format!("\n{blank}\n"));
+        let out = styled(&source, &flags);
+
+        assert_eq!(out, expected, "{blank:?}");
+        assert_eq!(styled(&out, &flags), out, "{blank:?}");
+    }
+}
+
+#[test]
 fn grouping_refuses_the_cap_that_would_erase_its_own_input() {
     formatter()
         .args(["--sort-grouped", "--toml-max-blank-lines", "0", "--stdin"])

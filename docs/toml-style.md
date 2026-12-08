@@ -621,6 +621,11 @@ It reaches all three spellings of an entry — the `[dependencies.serde]` header
 the `serde.version = "1"` dotted form and the `serde = { version = "1" }` inline
 table. Fields not on the list keep their relative order after the ones that are.
 
+An inline table with a comment anywhere inside it is left in the order it was
+written, the way a commented array is, because a comment inside it describes the
+field beside it. When the fields of a dotted entry are reordered, the comment
+block above its first field stays above the entry.
+
 ### `[package]`
 
 `--sort-package` puts `[package]` and `[workspace.package]` into a canonical
@@ -702,7 +707,8 @@ bbb = "3"                     aaa = "4"
 aaa = "4"                     bbb = "3"
 ```
 
-The blank lines themselves do not move, so the groups keep their sizes.
+A line holding only spaces or tabs separates groups like an empty one. The blank
+lines themselves do not move, so the groups keep their sizes.
 `--sort-grouped` cannot be combined with `--toml-max-blank-lines 0`, which would
 delete the blank lines it reads.
 
