@@ -225,7 +225,14 @@ a = { b = { c = 1 } }               ->   a.b.c = 1
 
 The collapse is skipped when:
 
-- the table has more than one key;
+- the table has more than one entry. A dotted key inside it counts each line it
+  writes, so `{ a.b = 1, a.c = 2 }` is two entries under one key and keeps its
+  braces:
+
+  ```toml rf:fixed-point
+  x = { a.b = 1, a.c = 2 }
+  ```
+
 - the table is an array element, or sits inside a table that kept its braces —
   a dotted key cannot go there, so the braces stay:
 
@@ -269,8 +276,51 @@ x.a = {
 
 A dotted key the author wrote is left as it is, wherever it appears — inside
 braces included, where `{ a.b = 1 }` is not rewritten to `{ a = { b = 1 } }`.
-The formatter never expands a dotted key back into a table. Its own spacing is
-normalized, though: see [Keys](#keys).
+The formatter never expands a dotted key back into a table. When the braces
+around it wrap, the dotted entry takes a line of its own like any other, and a
+value too wide for that line wraps after the whole path:
+
+```toml rf:fixed-point --toml-max-width 30
+x = {
+    # note
+    a.b = 1
+}
+y = {
+    a.b.c = [
+        1111,
+        2222,
+        3333
+    ],
+    d = 2
+}
+```
+
+Its own spacing is normalized, though: see [Keys](#keys).
+
+Dotted keys that share a first segment are written together. `toml_edit`, which
+the formatter is built on, holds them as one table, so a document that
+interleaves them comes out with the later ones moved up under the first, each
+carrying the comment block above it:
+
+```toml rf:before-after
+# before
+a.x = 1
+# about b
+b = 2
+# about a.y
+a.y = 3
+
+# after
+a.x = 1
+# about a.y
+a.y = 3
+# about b
+b = 2
+```
+
+When that move would carry a line into, out of or within a
+[`# fmt: off` region](#directives), the document is left exactly as written
+instead.
 
 ## Arrays
 
@@ -462,6 +512,24 @@ region already open, are both ignored.
 
 `--toml-directives off` turns the whole mechanism off, so the markers become
 ordinary comments again.
+
+A region also holds the [regrouping of interleaved dotted keys](#dotted-keys)
+back. Where gathering `serde.features` up to `serde.version` would move a line
+into, out of or within a region, there is no way to write the document that
+keeps both the region and the grouping, so the whole document is left as
+written, with only its line endings normalized and a final newline supplied:
+
+```toml rf:fixed-point
+[package]
+name   =   "demo"
+
+[dependencies]
+# fmt: off
+serde.version  = "1"
+tokio          = "1"
+# fmt: on
+serde.features = ["derive"]
+```
 
 ### What a region reaches
 

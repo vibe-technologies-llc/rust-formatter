@@ -12,7 +12,8 @@ use rust_formatter::{
 use support::{
     Profile, comments,
     corpus::{self, corpus_files},
-    golden, parse_spellings, parse_tree, profiles, regions, regions_survive, round_trip,
+    golden, parse_spellings, parse_tree, profiles, regions, regions_survive,
+    regroup_moves_a_region, round_trip,
 };
 use toml_edit::DocumentMut;
 
@@ -118,9 +119,12 @@ fn check_one(
         return fail("not idempotent", first_difference(&once, &twice));
     }
 
-    // Against the round-trip baseline, not the raw source: `toml_edit` regroups
-    // interleaved dotted keys on its own and strands their comments.
-    let expected = profile.comment_view(baseline);
+    let reference = if profile.style.directives && regroup_moves_a_region(source, baseline) {
+        source
+    } else {
+        baseline
+    };
+    let expected = profile.comment_view(reference);
     let actual = profile.comment_view(&once);
 
     if expected != actual {
@@ -130,12 +134,12 @@ fn check_one(
         );
     }
 
-    if !regions_survive(baseline, &once) {
+    if !regions_survive(source, &once) {
         return fail(
             "directive region changed",
             format!(
                 "expected {:?}\n  actual {:?}",
-                regions(baseline),
+                regions(source),
                 regions(&once)
             ),
         );

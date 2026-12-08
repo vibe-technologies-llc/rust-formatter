@@ -15,7 +15,7 @@ pub mod toml_tree;
 pub mod toolchain;
 
 pub use comments::comments;
-pub use directives::{regions, regions_survive};
+pub use directives::{regions, regions_survive, regroup_moves_a_region};
 pub use generator::arb_style;
 pub use spellings::{parse_spellings, spellings};
 pub use styles::{Profile, profiles};

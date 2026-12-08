@@ -113,3 +113,7 @@ fn line_end(src: &str, at: usize) -> usize {
 pub fn regions_survive(before: &str, after: &str) -> bool {
     regions(before) == regions(after)
 }
+
+pub fn regroup_moves_a_region(source: &str, regrouped: &str) -> bool {
+    regions(source) != regions(regrouped)
+}

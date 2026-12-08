@@ -92,17 +92,40 @@ fn format_toml_inner(
         return format_regions(input, style, lookup, context, &regions);
     }
 
-    // `toml_edit` regroups interleaved dotted keys as it renders, which moves
-    // lines and can carry one marker past another. Reading the regions off the
-    // text it will actually produce is what keeps a second pass a no-op.
     let regrouped = Document::parse(input)?.into_mut().to_string();
 
     if regrouped == input {
         return format_regions(input, style, lookup, context, &regions);
     }
 
-    let regions = Regions::scan(&regrouped);
-    format_regions(&regrouped, style, lookup, context, &regions)
+    let source = as_written(input);
+
+    if region_texts(&source) == region_texts(&as_written(&regrouped)) {
+        return format_regions(
+            &regrouped,
+            style,
+            lookup,
+            context,
+            &Regions::scan(&regrouped),
+        );
+    }
+    Ok(TomlFormatOutput {
+        text: source,
+        versions: Vec::new(),
+    })
+}
+
+fn as_written(text: &str) -> String {
+    let mut text = normalize_newlines(text).into_owned();
+
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text
+}
+
+fn region_texts(text: &str) -> Vec<&str> {
+    Regions::scan(text).texts(text)
 }
 
 fn format_regions(
@@ -654,11 +677,9 @@ impl<'a> Formatter<'a> {
                 ..ctx
             };
 
-            for (key, value) in table.iter_mut() {
-                let column = self.key_end(ctx.column + 1, &key);
-
+            self.for_each_leaf(table, ctx.column + 1, &mut |_, value, column| {
                 self.value(value, Ctx { column, ..child });
-            }
+            });
             self.collapse_to_dotted(table);
             return;
         }
@@ -693,23 +714,24 @@ impl<'a> Formatter<'a> {
 
         let rest = split_container_trailing(&mut decors, &trailing, comma);
         let comments = self.same_line_comment_widths(&decors, &rest);
-        let last = keys.saturating_sub(1);
+        let last = decors.len().saturating_sub(1);
+        let mut index = 0;
 
-        for (index, (key, value)) in table.iter_mut().enumerate() {
-            let column = self.key_end(base, &key) + 3;
+        self.for_each_leaf(table, base, &mut |_, value, key_end| {
             let reserved = usize::from(index < last || comma) + comments[index];
 
             self.value(
                 value,
                 Ctx {
                     indent: level,
-                    column,
+                    column: key_end + 3,
                     reserved,
                     dotted: Dotted::Forbidden,
                     force_inline: false,
                 },
             );
-        }
+            index += 1;
+        });
         self.expand_over_lines(table, ctx.indent, comma, &decors, &rest);
     }
 
@@ -980,7 +1002,7 @@ impl<'a> Formatter<'a> {
     }
 
     fn collapse_carry(&self, table: &InlineTable, outer: usize) -> Option<usize> {
-        if table.iter().count() != 1 || self.collapse_drops_comment(table) {
+        if table.get_values().len() != 1 || self.collapse_drops_comment(table) {
             return None;
         }
 
@@ -1031,7 +1053,7 @@ impl<'a> Formatter<'a> {
         table.set_dotted(true);
         table.set_trailing_comma(false);
         table.set_trailing("");
-        table.fmt();
+        reset_dotted_chain(table);
 
         self.hand_suffix_to_dotted_leaf(table, &suffix);
     }
@@ -1050,20 +1072,17 @@ impl<'a> Formatter<'a> {
         }
     }
 
-    fn inline_decors(&self, table: &mut InlineTable) -> Vec<(String, String)> {
+    fn inline_decors(&self, table: &InlineTable) -> Vec<(String, String)> {
         let source = self.source;
         let mut decors: Vec<(String, String)> = table
-            .iter_mut()
-            .map(|(key, value)| {
-                let mut prefix = raw_to_str(key.leaf_decor().prefix(), source).into_owned();
-                // A comment between the key and its `=`, or between `=` and the
-                // value, has nowhere else to go once the entry is rewritten as
-                // `key = value`: both spans are overwritten. Each is lifted onto
-                // its own line above the key, in source order, and the leading
-                // newline is what makes it land there rather than trailing
-                // whatever came before.
+            .get_values()
+            .into_iter()
+            .map(|(path, value)| {
+                let leaf = path.last().map(|key| key.leaf_decor());
+                let mut prefix = raw_to_str(leaf.and_then(Decor::prefix), source).into_owned();
+
                 for between in [
-                    raw_to_str(key.leaf_decor().suffix(), source),
+                    raw_to_str(leaf.and_then(Decor::suffix), source),
                     raw_to_str(value.decor().prefix(), source),
                 ] {
                     if !between.contains('#') {
@@ -1086,6 +1105,22 @@ impl<'a> Formatter<'a> {
         decors
     }
 
+    fn for_each_leaf(
+        &self,
+        table: &mut InlineTable,
+        start: usize,
+        visit: &mut impl FnMut(&mut KeyMut<'_>, &mut Value, usize),
+    ) {
+        for (mut key, value) in table.iter_mut() {
+            let end = self.key_end(start, &key);
+
+            match value.as_inline_table_mut() {
+                Some(chain) if chain.is_dotted() => self.for_each_leaf(chain, end + 1, visit),
+                _ => visit(&mut key, value, end),
+            }
+        }
+    }
+
     fn expand_over_lines(
         &self,
         table: &mut InlineTable,
@@ -1095,23 +1130,22 @@ impl<'a> Formatter<'a> {
         rest: &str,
     ) {
         let source = self.source;
+        let mut decors = decors.iter();
 
         table.set_dotted(false);
         table.set_trailing_comma(comma);
+        clear_chain_segments(table);
 
-        for ((mut key, value), (prefix, suffix)) in table.iter_mut().zip(decors) {
+        self.for_each_leaf(table, 0, &mut |key, value, _| {
+            let Some((prefix, suffix)) = decors.next() else {
+                return;
+            };
             let prefix = self.wrap_prefix(prefix, indent + 1);
             let suffix = same_line_comment_suffix(suffix);
 
             key.dotted_decor_mut().clear();
-            match value.as_inline_table_mut() {
-                Some(chain) if chain.is_dotted() => {
-                    key.leaf_decor_mut().clear();
-                    self.decorate_dotted_leaf(chain, &prefix, &suffix);
-                }
-                _ => self.decorate_wrapped_entry(&mut key, value, &prefix, &suffix),
-            }
-        }
+            self.decorate_wrapped_entry(key, value, &prefix, &suffix);
+        });
 
         let trailing = self.closing_block(rest, indent);
 
@@ -1131,21 +1165,6 @@ impl<'a> Formatter<'a> {
         set_suffix(key.leaf_decor_mut(), source, " ");
         set_prefix(value.decor_mut(), source, " ");
         set_suffix(value.decor_mut(), source, suffix);
-    }
-
-    fn decorate_dotted_leaf(&self, chain: &mut InlineTable, prefix: &str, suffix: &str) {
-        let Some((mut key, value)) = chain.iter_mut().next() else {
-            return;
-        };
-
-        key.dotted_decor_mut().clear();
-        match value.as_inline_table_mut() {
-            Some(child) if child.is_dotted() => {
-                key.leaf_decor_mut().clear();
-                self.decorate_dotted_leaf(child, prefix, suffix);
-            }
-            _ => self.decorate_wrapped_entry(&mut key, value, prefix, suffix),
-        }
     }
 
     fn array(&self, array: &mut Array, ctx: Ctx) {
@@ -2290,6 +2309,18 @@ impl std::fmt::Write for InlineWidth {
     }
 }
 
+fn clear_chain_segments(table: &mut InlineTable) {
+    for (mut key, value) in table.iter_mut() {
+        if let Some(chain) = value.as_inline_table_mut()
+            && chain.is_dotted()
+        {
+            key.leaf_decor_mut().clear();
+            key.dotted_decor_mut().clear();
+            clear_chain_segments(chain);
+        }
+    }
+}
+
 /// Clears the space a one-line inline table opens with, following a dotted key
 /// down to the segment that actually renders it.
 fn reset_dotted_chain(chain: &mut InlineTable) {
@@ -2580,6 +2611,73 @@ mod tests {
         assert_eq!(
             fmt("x = { a = 1, b = { c = 2 } }\n"),
             "x = { a = 1, b = { c = 2 } }\n"
+        );
+    }
+
+    #[test]
+    fn a_dotted_key_in_a_wrapped_table_stays_dotted() {
+        let style = TomlStyle::default();
+
+        assert_formats_to(
+            "x = {\n  # n\n  a.b = 1\n}\n",
+            &style,
+            "x = {\n    # n\n    a.b = 1\n}\n",
+        );
+        assert_formats_to(
+            "x = {\n  # n\n  a.b.c = 1\n}\n",
+            &style,
+            "x = {\n    # n\n    a.b.c = 1\n}\n",
+        );
+        assert_formats_to(
+            "x = { a.b = 1, # m\n a . c = 2, d = 3 }\n",
+            &style,
+            "x = {\n    a.b = 1, # m\n    a.c = 2,\n    d = 3\n}\n",
+        );
+    }
+
+    #[test]
+    fn a_dotted_key_past_the_width_wraps_its_value_and_keeps_its_path() {
+        let style = with(|style| style.max_width = 24);
+
+        assert_formats_to(
+            "x = { a.b.c = [1, 2, 3, 4, 5], d = 2 }\n",
+            &style,
+            "x = {\n    a.b.c = [\n        1,\n        2,\n        3,\n        4,\n        5\n    ],\n    d = 2\n}\n",
+        );
+    }
+
+    #[test]
+    fn a_dotted_key_whose_value_carries_a_comment_collapses_in_one_pass() {
+        let style = TomlStyle::default();
+
+        assert_formats_to("x = { a.b = 1 # p\n}\n", &style, "x.a.b = 1 # p\n");
+        assert_formats_to("x = { a.b.c = 1, # n\n}\n", &style, "x.a.b.c = 1 # n\n");
+        assert_formats_to(
+            "x = { a.b = { c = { d = 1 # q\n } } }\n",
+            &style,
+            "x.a.b.c.d = 1 # q\n",
+        );
+    }
+
+    #[test]
+    fn a_table_of_several_dotted_entries_keeps_its_braces() {
+        let style = TomlStyle::default();
+        let indented = with(|style| style.indent_entries = true);
+
+        assert_formats_to(
+            "x = { a.b = 1, a.c = 2 }\n",
+            &style,
+            "x = { a.b = 1, a.c = 2 }\n",
+        );
+        assert_formats_to(
+            "[t]\nx = { a.b = 1, a.c = 2 }\n",
+            &indented,
+            "[t]\n    x = { a.b = 1, a.c = 2 }\n",
+        );
+        assert_formats_to(
+            "x = { a.b = 1, a.c = 2 # y\n }\n",
+            &style,
+            "x = {\n    a.b = 1,\n    a.c = 2 # y\n}\n",
         );
     }
 
@@ -5265,6 +5363,68 @@ mod tests {
         let once = fmt_with(input, &loud());
 
         assert_eq!(fmt_with(&once, &loud()), once, "not a fixed point:\n{once}");
+    }
+
+    #[test]
+    fn a_regroup_that_would_cross_a_region_leaves_the_document_as_written() {
+        let input = concat!(
+            "[package]\n",
+            "name   =   \"demo\"\n",
+            "\n",
+            "[dependencies]\n",
+            "# fmt: off\n",
+            "serde.version  = \"1\"\n",
+            "tokio          = \"1\"\n",
+            "# fmt: on\n",
+            "serde.features = [\"derive\"]\n",
+        );
+
+        assert_eq!(survives(input, &loud()), input);
+        assert_eq!(survives(input, &TomlStyle::default()), input);
+    }
+
+    #[test]
+    fn a_regroup_within_a_region_leaves_the_document_as_written() {
+        let input = "c=0\n# fmt: off\na.x = 1\nb   =   2\na.y = 3\n# fmt: on\n";
+
+        assert_eq!(survives(input, &loud()), input);
+    }
+
+    #[test]
+    fn a_document_left_as_written_still_ends_its_lines_with_a_newline() {
+        let input = "# fmt: off\r\na.x = 1\r\nb = 2\r\na.y = 3";
+        let once = fmt(input);
+
+        assert_eq!(once, "# fmt: off\na.x = 1\nb = 2\na.y = 3\n");
+        assert_eq!(fmt(&once), once);
+    }
+
+    #[test]
+    fn a_regroup_clear_of_every_region_still_formats() {
+        let input = concat!(
+            "a.x=1\n",
+            "# about b\n",
+            "b=2\n",
+            "# about a.y\n",
+            "a.y=3\n",
+            "# fmt: off\n",
+            "c   =   4\n",
+            "# fmt: on\n",
+        );
+
+        assert_eq!(
+            survives(input, &TomlStyle::default()),
+            concat!(
+                "a.x = 1\n",
+                "# about a.y\n",
+                "a.y = 3\n",
+                "# about b\n",
+                "b = 2\n",
+                "# fmt: off\n",
+                "c   =   4\n",
+                "# fmt: on\n",
+            )
+        );
     }
 
     /// Only the marked lines are the author's: the blank lines above the `off`

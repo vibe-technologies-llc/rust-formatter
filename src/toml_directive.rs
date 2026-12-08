@@ -115,8 +115,6 @@ impl Regions {
             .any(|region| region.start <= offset && offset < region.end)
     }
 
-    /// The text of each region, in document order.
-    #[cfg(test)]
     pub(crate) fn texts<'a>(&self, text: &'a str) -> Vec<&'a str> {
         self.0.iter().map(|region| &text[region.clone()]).collect()
     }

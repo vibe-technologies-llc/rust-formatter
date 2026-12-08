@@ -4,7 +4,7 @@ use proptest::prelude::*;
 use rust_formatter::format_toml;
 use support::{
     Profile, arb_style, generator::arb_doc, parse_spellings, parse_tree, profiles, regions,
-    regions_survive, round_trip,
+    regions_survive, regroup_moves_a_region, round_trip,
 };
 
 /// The stock budget is 256 cases, which this suite burns through in about a
@@ -22,13 +22,11 @@ fn config() -> ProptestConfig {
     }
 }
 
-/// Every guarantee in `docs/toml-style.md`, for one document under one style.
-///
-/// Stated against the `toml_edit` round-trip baseline rather than the raw
-/// source wherever position matters: `toml_edit` regroups interleaved dotted
-/// keys on its own, which moves lines the formatter never touched.
 fn check(src: &str, profile: &Profile) -> Result<(), TestCaseError> {
     let baseline = round_trip(src).expect("round trip");
+    let left_as_written = profile.style.directives && regroup_moves_a_region(src, &baseline);
+
+    let reference = if left_as_written { src } else { &baseline };
 
     let once = format_toml(src, &profile.style).map_err(|err| {
         TestCaseError::fail(format!(
@@ -75,7 +73,7 @@ fn check(src: &str, profile: &Profile) -> Result<(), TestCaseError> {
         src
     );
 
-    let expected = profile.comment_view(&baseline);
+    let expected = profile.comment_view(reference);
     let actual = profile.comment_view(&once);
 
     prop_assert_eq!(
@@ -86,20 +84,29 @@ fn check(src: &str, profile: &Profile) -> Result<(), TestCaseError> {
         src
     );
 
-    // Guarantee 6 is what `--toml-directives` switches off, so it is the one
-    // property that is conditional on the style rather than universal over it.
-    // Checked against a formatted baseline for the same reason as the comments:
-    // a marker `toml_edit` moved past its partner is not our region.
-    if profile.style.directives {
-        let fenced = format_toml(&baseline, &profile.style).expect("baseline formats");
+    if left_as_written {
+        let written = if src.is_empty() || src.ends_with('\n') {
+            src.to_owned()
+        } else {
+            format!("{src}\n")
+        };
 
+        prop_assert_eq!(
+            &once,
+            &written,
+            "a regroup across a region was not left as written under {}",
+            profile.name
+        );
+    }
+
+    if profile.style.directives {
         prop_assert!(
-            regions_survive(&baseline, &fenced),
+            regions_survive(src, &once),
             "directive region changed under {}\nexpected {:?}\n  actual {:?}\ninput was:\n{}",
             profile.name,
-            regions(&baseline),
-            regions(&fenced),
-            baseline
+            regions(src),
+            regions(&once),
+            src
         );
     }
 

@@ -1,0 +1,9 @@
+[package]
+name   =   "demo"
+
+[dependencies]
+# fmt: off
+serde.version  = "1"
+tokio          = "1"
+# fmt: on
+serde.features = ["derive"]

@@ -34,7 +34,10 @@ A change that weakens any of them is a bug, not a trade-off.
 ## Pass order (`toml_fmt::format_regions`)
 
 1. Scan directive regions (`toml_directive::Regions`). `toml_edit` regroups interleaved dotted keys
-   on render, so when that moves lines the regions are re-read off the regrouped text.
+   on render (and can respell a shared key), so when its round-trip differs from the input the
+   regions are re-read off the regrouped text. If any region's text changed, a line moved into,
+   out of or within it and no rendering keeps both the region and the grouping, so the document is
+   returned as written (newlines normalized, final newline supplied, no version records).
 2. Parse, then take everything span-based (frozen regions as a `Freeze`/`Guard`, dependency spans,
    `rust-version`) before `into_mut` drops the spans.
 3. Normalize keys: a shortened key changes what fits.
@@ -50,11 +53,17 @@ Every rewrite consults the `Guard` so frozen regions stay untouched.
 
 ## Notes
 
-- `toml_edit`'s own regrouping is upstream behaviour. Tests compare position-sensitive properties
-  against `tests/support::round_trip`, the `toml_edit`-only baseline, so it is not reported as a
-  formatter bug.
+- `toml_edit`'s own regrouping is upstream behaviour. Tests compare comment order against
+  `tests/support::round_trip`, the `toml_edit`-only baseline, so it is not reported as a formatter
+  bug. Regions are compared against the source, and where `regroup_moves_a_region` holds the
+  property test requires the source back unchanged.
+- A dotted chain inside braces is never laid out as a table, so `dotted` is never unset on it.
+  `for_each_leaf` walks to each line the chain writes and lays out only the leaf value, at the
+  column after the whole path. `inline_decors` reads each line's decor off the path's last key,
+  which is where `toml_edit` keeps a dotted line's prefix.
 - A single-key inline table collapses to a dotted key (and `--cargo-conventions` turns
-  `{ version = "1" }` into `"1"`) only when at most one comment would land on the resulting line:
+  `{ version = "1" }` into `"1"`) only when it writes one line (`{ a.b = 1, a.c = 2 }` writes two
+  and keeps its braces) and at most one comment would land on the resulting line:
   one after the sole value, before or after its comma (`below_last_value` reads both halves), after
   each closing brace of the chain, or after the entry. `collapse_carry` counts them, threading the
   count from the enclosing levels down so a nested table decides exactly as its parent assumed, and
