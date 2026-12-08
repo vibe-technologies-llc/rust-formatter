@@ -271,6 +271,7 @@ pub struct FileOutcome {
     pub language: Kind,
     pub status: FileStatus,
     pub diff: Option<String>,
+    pub note: Option<String>,
 }
 
 #[derive(Debug)]
@@ -767,10 +768,10 @@ pub fn run_format_plan(
         });
     }
 
-    if !options.quiet {
-        for note in &preflight {
-            let _ = streams.note_line(note);
-        }
+    let mut held: Vec<String> = Vec::new();
+
+    for note in preflight {
+        announce(note, options, streams, &mut held);
     }
     if options.verbose && !options.quiet {
         report_resolution(options, rustfmt.as_ref(), streams);
@@ -785,6 +786,7 @@ pub fn run_format_plan(
             selector,
             rustfmt.as_ref(),
             lookup.as_ref(),
+            held,
             streams,
         );
     }
@@ -806,6 +808,8 @@ pub fn run_format_plan(
         rustfmt.as_ref(),
         streams,
     )?;
+
+    walk_warnings.extend(plan.workspaces.take_notes());
 
     for (target, metadata) in scoped {
         let outcome = match run_one_target(
@@ -863,8 +867,9 @@ pub fn run_format_plan(
             .then((one.line, one.column).cmp(&(other.line, other.column)))
     });
 
-    let mut warnings: Vec<String> = findings.iter().map(issue_warning).collect();
+    let mut warnings: Vec<String> = held;
 
+    warnings.extend(findings.iter().map(issue_warning));
     walk_warnings.sort_unstable();
     walk_warnings.dedup();
     alerts.sort_unstable();
@@ -890,6 +895,19 @@ pub fn run_format_plan(
         versions: records,
         preview: None,
     })
+}
+
+fn announce(
+    note: String,
+    options: &FormatterOptions,
+    streams: &Streams<'_>,
+    held: &mut Vec<String>,
+) {
+    if options.message_format == MessageFormat::Json {
+        held.push(note);
+    } else if !options.quiet {
+        let _ = streams.note_line(&note);
+    }
 }
 
 /// What `--full-versions` did and what it left alone. A skip that means the run
@@ -996,8 +1014,10 @@ fn preview_one_file(
     selector: &Selector,
     rustfmt: Option<&Rustfmt>,
     lookup: Option<&RegistryLookup>,
+    mut warnings: Vec<String>,
     streams: &Streams<'_>,
 ) -> Result<FormatResult> {
+    let announced = plan.warnings.len();
     let selected = match options.targets.as_slice() {
         [only] if only.is_file() => vec![(canonicalize_path(only), preview_language(only)?)],
         _ => collect_files(&mut plan, options, selector, streams)?,
@@ -1015,6 +1035,10 @@ fn preview_one_file(
         }
         None => None,
     };
+
+    warnings.extend(plan.warnings.split_off(announced));
+    warnings.extend(plan.workspaces.take_notes());
+
     let metadata = metadata.as_deref();
     let mut findings: Vec<(PathBuf, TomlIssue)> = Vec::new();
     let mut records: Vec<(PathBuf, VersionRecord)> = Vec::new();
@@ -1044,8 +1068,7 @@ fn preview_one_file(
         });
     }
 
-    let mut warnings: Vec<String> = findings.iter().map(issue_warning).collect();
-
+    warnings.extend(findings.iter().map(issue_warning));
     warnings.extend(
         lookup
             .map_or_default(RegistryLookup::warnings)
@@ -2465,6 +2488,29 @@ fn run_rustfmt_chunks(
     rustfmt: &Rustfmt,
     args: BatchArgs<'_>,
 ) -> Result<RustOutcome> {
+    let (named, unnamed): (Vec<PathBuf>, Vec<PathBuf>) = files
+        .iter()
+        .cloned()
+        .partition(|path| path.to_str().is_some());
+
+    let mut outcome = run_named_chunks(&named, options, rustfmt, args)?;
+
+    outcome
+        .errors
+        .extend(unnamed.into_iter().map(|path| Error::NonUtf8Path { path }));
+    Ok(outcome)
+}
+
+fn run_named_chunks(
+    files: &[PathBuf],
+    options: &FormatterOptions,
+    rustfmt: &Rustfmt,
+    args: BatchArgs<'_>,
+) -> Result<RustOutcome> {
+    if files.is_empty() {
+        return Ok(RustOutcome::default());
+    }
+
     let mode = RustfmtMode::of(options);
 
     if mode == RustfmtMode::Check && rustfmt.unstable_cli() {
@@ -2566,10 +2612,7 @@ fn check_one(
         return Ok(None);
     }
 
-    let diff = options
-        .wants_diff()
-        .then(|| crate::report::unified_diff(path, &source.text, &formatted, options.diff_context));
-    Ok(Some(rust_outcome(path, FileStatus::NeedsFormatting, diff)))
+    Ok(Some(rust_check_outcome(path, &source, &formatted, options)))
 }
 
 fn check_chunks_by_text(
@@ -2620,13 +2663,10 @@ fn check_chunks_by_text(
             }
 
             let shown = simplify_path(path.clone());
-            let diff = options.wants_diff().then(|| {
-                crate::report::unified_diff(&shown, &source.text, &after, options.diff_context)
-            });
 
             outcome
                 .changed
-                .push(rust_outcome(&shown, FileStatus::NeedsFormatting, diff));
+                .push(rust_check_outcome(&shown, source, &after, options));
         }
         outcome.errors.extend(emitted.errors);
     }
@@ -2899,15 +2939,6 @@ fn header_spellings(path: &Path) -> Vec<String> {
     spellings
 }
 
-/// Rebuild what a write run would leave on disk, from the hunks `--emit json`
-/// reported.
-///
-/// Each hunk replaces the lines of `original`, starting at `original_begin_line`.
-/// The span comes from `original` itself and not from `original_end_line`,
-/// because for a pure insertion rustfmt leaves the two line numbers equal while
-/// `original` is empty -- reading the span off them would delete a line.
-/// A leading byte-order mark goes with the rewrite: rustfmt drops it whenever it
-/// writes the file, and reports no hunk for it.
 fn apply_mismatches(original: &str, mismatches: &[RustfmtJsonMismatch]) -> String {
     if mismatches.is_empty() {
         return original.to_string();
@@ -2936,7 +2967,14 @@ fn apply_mismatches(original: &str, mismatches: &[RustfmtJsonMismatch]) -> Strin
     for line in &lines[next..] {
         out.push_str(line);
     }
-    out
+    drop_phantom_final_newline(original, out)
+}
+
+fn drop_phantom_final_newline(original: &str, mut rebuilt: String) -> String {
+    if !original.ends_with('\n') && rebuilt.ends_with("\n\n") {
+        rebuilt.pop();
+    }
+    rebuilt
 }
 
 fn write_chunks(
@@ -3318,7 +3356,32 @@ fn rust_outcome(path: &Path, status: FileStatus, diff: Option<String>) -> FileOu
         language: Kind::Rust,
         status,
         diff,
+        note: None,
     }
+}
+
+fn rust_check_outcome(
+    path: &Path,
+    source: &SourceText,
+    formatted: &str,
+    options: &FormatterOptions,
+) -> FileOutcome {
+    if source.text == formatted {
+        return FileOutcome {
+            note: Some(line_endings_note(source)),
+            ..rust_outcome(path, FileStatus::NeedsFormatting, None)
+        };
+    }
+
+    let diff = options
+        .wants_diff()
+        .then(|| crate::report::unified_diff(path, &source.text, formatted, options.diff_context));
+    rust_outcome(path, FileStatus::NeedsFormatting, diff)
+}
+
+fn line_endings_note(source: &SourceText) -> String {
+    let style = if source.crlf { "CRLF" } else { "LF" };
+    format!("line endings only: would be rewritten with {style} line endings")
 }
 
 #[derive(Debug, Deserialize)]
@@ -3613,8 +3676,11 @@ struct Captured {
 /// Capturing rather than inheriting is what lets the tool own stdout: it can
 /// then list, convert or suppress what rustfmt printed, and emit each chunk as
 /// one locked write instead of letting parallel workers interleave line by line.
+const RUSTC_ICE: &str = "RUSTC_ICE";
+
 fn capture_command(mut cmd: Command, display_name: &str) -> Result<Captured> {
     let output = cmd
+        .env(RUSTC_ICE, "0")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -4030,6 +4096,7 @@ fn read_and_format_toml(
             diff: options.wants_diff().then(|| {
                 crate::report::unified_diff(path, &source.text, &formatted, options.diff_context)
             }),
+            note: None,
         }));
     }
 
@@ -4044,6 +4111,7 @@ fn read_and_format_toml(
         language: Kind::Toml,
         status: FileStatus::Formatted,
         diff: None,
+        note: None,
     }))
 }
 
@@ -4497,7 +4565,7 @@ pub fn collect_files(
 ) -> Result<Vec<(PathBuf, Kind)>> {
     let mut found: Vec<(PathBuf, Kind)> = Vec::new();
     let mut errors = Vec::new();
-    let mut warnings = Vec::new();
+    let mut walk_warnings = Vec::new();
 
     plan.workspaces.begin_stage();
 
@@ -4509,7 +4577,7 @@ pub fn collect_files(
             selector,
             metadata.as_deref(),
             &mut errors,
-            &mut warnings,
+            &mut walk_warnings,
         )?;
 
         found.extend(collected.rust.into_iter().map(|path| (path, Kind::Rust)));
@@ -4520,6 +4588,11 @@ pub fn collect_files(
     if let Some(err) = errors.into_iter().next() {
         return Err(err);
     }
+
+    walk_warnings.extend(plan.workspaces.take_notes());
+    walk_warnings.sort_unstable();
+    walk_warnings.dedup();
+    plan.warnings.extend(walk_warnings);
 
     found.sort_unstable();
     found.dedup();
@@ -4537,7 +4610,11 @@ pub(crate) struct MetadataCache {
     loaded: Vec<Arc<CargoMetadata>>,
     cargo: Option<PathBuf>,
     cargo_resolved: bool,
+    notes: Vec<String>,
 }
+
+const CARGO_NOT_FOUND: &str = "warning: cargo was not found, so workspace members and the build \
+                               directory are unresolved";
 
 impl MetadataCache {
     fn get(
@@ -4578,10 +4655,12 @@ impl MetadataCache {
             self.cargo_resolved = true;
             self.cargo =
                 toolchain::cargo_for_metadata(rustfmt.map(Rustfmt::path), &options.toolchain);
-            if self.cargo.is_none() && !options.quiet {
-                let _ = streams.note_line(
-                    "warning: cargo was not found, so workspace members and the build \
-                     directory are unresolved",
+            if self.cargo.is_none() {
+                announce(
+                    CARGO_NOT_FOUND.to_string(),
+                    options,
+                    streams,
+                    &mut self.notes,
                 );
             }
         }
@@ -4608,7 +4687,12 @@ impl MetadataCache {
         MetadataAnswer::Known(Some(hit))
     }
 
+    fn take_notes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.notes)
+    }
+
     fn begin_stage(&mut self) {
+        self.notes.clear();
         self.by_manifest.retain(|_, found| found.is_some());
         self.cargo = None;
         self.cargo_resolved = false;
@@ -4862,6 +4946,7 @@ fn rustfmt_stdin(
     }
 
     let mut child = cmd
+        .env(RUSTC_ICE, "0")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -5520,6 +5605,28 @@ version = "0.1.0"
             "fn a() {}\n"
         );
         assert_eq!(apply_mismatches(original, &[]), original);
+    }
+
+    #[test]
+    fn a_source_without_a_final_newline_gains_exactly_one() {
+        assert_eq!(
+            apply_mismatches(
+                "fn  main() {}",
+                &[hunk(1, "fn  main() {}\n", "fn main() {}\n\n")]
+            ),
+            "fn main() {}\n"
+        );
+        assert_eq!(
+            apply_mismatches("fn main() {}", &[hunk(2, "", "\n")]),
+            "fn main() {}\n"
+        );
+        assert_eq!(
+            apply_mismatches(
+                "fn a() {}\n\nfn  b() {}",
+                &[hunk(3, "fn  b() {}\n", "fn b() {}\n\n")]
+            ),
+            "fn a() {}\n\nfn b() {}\n"
+        );
     }
 
     /// rustfmt drops a leading byte-order mark whenever it rewrites a file and

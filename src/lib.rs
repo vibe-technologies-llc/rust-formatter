@@ -191,6 +191,7 @@ fn execute(
                             language: *language,
                             verdict: None,
                             diff: None,
+                            note: None,
                         })
                         .collect(),
                     selected: files.len(),
@@ -266,6 +267,7 @@ pub(crate) fn report_run(
                 language: preview.language,
                 verdict: None,
                 diff: None,
+                note: None,
             }];
             envelope.content = Some(&preview.content);
         }
@@ -317,6 +319,11 @@ pub(crate) fn report_run(
         for outcome in &result.outcomes {
             if let Some(diff) = &outcome.diff {
                 emitted(streams.product(&shown_diff(diff, streams)))?;
+            }
+            if let Some(note) = &outcome.note
+                && !options.quiet
+            {
+                emitted(streams.note_line(&format!("{}: {note}", outcome.path.display())))?;
             }
         }
     }
@@ -439,6 +446,7 @@ fn run_stdin(options: &FormatterOptions, streams: &Streams<'_>) -> Result<i32> {
                         Verdict::Formatted
                     }),
                     diff: diff.as_deref(),
+                    note: None,
                 }],
                 content: (!options.check).then_some(buffer.product.as_slice()),
                 warnings: &buffer.warnings,

@@ -61,6 +61,16 @@ paths:
   `--check`. `--check` runs one pass, so a file that would oscillate shows up as needing formatting.
 - A file the run cannot read or decode is `Error::Io` in both check strategies, never a
   `NeedsFormatting` verdict, so it exits `2` in text and JSON.
+- A Rust file whose path is not valid UTF-8 is never handed to rustfmt, which panics on such an
+  argument: `run_rustfmt_chunks` splits it off and gives it `Error::NonUtf8Path`
+  (`non-utf8-path`, the lossy name in the message), the rest of the chunk runs. Every captured
+  rustfmt runs with `RUSTC_ICE=0`, so a crash leaves no `rustc-ice-*.txt` in the working directory.
+- `apply_mismatches` rebuilds the formatted text from `--emit json` hunks. rustfmt reports a source
+  without a final newline as having a last empty line, so a hunk that rewrites its last line ends in
+  one `\n` too many; `drop_phantom_final_newline` removes it, which is what keeps a `--check` diff
+  applicable.
+- A check whose text diff is empty but whose bytes differ is a line-endings-only change
+  (`rust_check_outcome`): `FileOutcome.note` names the target style and the diff stays `None`.
 - A chunk whose rustfmt cannot be spawned is recorded as an error and the chunks before and after it
   keep their findings, in `--check` as in a write run.
 - `rustfmt_stdin` feeds stdin from a scoped thread while the child is waited for, so a rustfmt that

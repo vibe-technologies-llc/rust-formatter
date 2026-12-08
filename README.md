@@ -437,7 +437,10 @@ selection covered. Diffs embedded here are never colored.
 `errors` is data, not prose. Every entry carries a stable `code` --
 `toml-parse`, `rustfmt-diagnostic`, `tool-failed`, `io` and so on -- and a
 `path`, `line` and `column` whenever the failure has them, so a consumer never
-has to take a rendered sentence apart. `warnings` remains an array of strings.
+has to take a rendered sentence apart. `warnings` remains an array of strings, and
+every warning of the run is in it, the toolchain notes (a stable rustfmt, a missing
+cargo) included; stderr stays empty. A `files` entry may carry a `note` where a
+`diff` would not say what is wrong (`line endings only`).
 
 The flag is honoured everywhere, not only for a run over files. `mode` says
 which shape to expect:
@@ -1044,9 +1047,13 @@ Exit codes:
 
 A selection you narrowed yourself — `--since`, `--staged`, `--files-from`, `--include`, `--exclude`, `--ignore-path`, `--skip-toml`, `--rust-only`, `--toml-only`, `--max-depth` — that matches no file exits `0` silently. This is what makes `--staged` usable as a hook: a commit that touches no Rust is a success, not an error. A plain directory with nothing formattable in it still exits `2`.
 
+A Rust file whose name is not valid UTF-8 is reported as its own error (`non-utf8-path`, the name shown with U+FFFD for the bytes that are not text) and left as it is, since rustfmt cannot be handed such a name; the rest of the tree is formatted. Listings print one path per line, so a name that itself contains a newline cannot be told apart from two paths: `--list-different` and `--list-files` are only unambiguous for names without one.
+
 A bad TOML file does not stop the rest of the tree: every file that cannot be parsed, read, or written is reported on its own line and the process exits `2` after the rest of the tree is formatted. Pass `--fail-fast` to abort on the first one.
 
 - **Rust** and **TOML**: the same unified diff on stdout, with `--- <path>` / `+++ <path>` / `@@` headers, in the same colors. rustfmt's own `--check` output is not unified -- it prints `Diff in <path>:<line>:` and bare `-`/`+` lines -- so it cannot be piped to `patch` or `git apply`. This one names every file by its absolute path in the `---`/`+++` headers, so it applies from `/`: run `git apply --unsafe-paths -p0` or `patch -p1` there, naming the patch file by its absolute path. Inside a repository, plain `git apply` refuses the absolute paths. Each worker's output is written whole, so `-j 8` never interleaves diffs from eight processes.
+- A file without a final newline gets the usual `\ No newline at end of file` marker on its old side, and its diff applies cleanly: the new side ends in exactly the one newline a write run leaves.
+- A file whose only difference is its line endings (`--config newline_style=Windows` on an LF file, or a file mixing the two) has no text diff to show. It is still counted and fails the check, with a note on stderr -- `<path>: line endings only: would be rewritten with CRLF line endings` -- and, in JSON, a `note` on its `files` entry instead of a `diff`.
 - `-U`/`--diff-context` sets the lines of context around each hunk, the way `diff -U` does. It defaults to `3`, and `-U 0` prints changed lines alone.
 - A file rustfmt cannot parse is reported on its own line as `<path>:<line>:<column>: <message>`, one error per file, exactly as an unparseable TOML file is.
 - Summary line goes to stderr and is still `Check failed: …` unless `-q`.

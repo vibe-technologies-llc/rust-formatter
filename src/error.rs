@@ -280,6 +280,14 @@ pub enum Error {
     ReadOnly { path: PathBuf },
 
     #[error(
+        "{} is not valid UTF-8, and rustfmt cannot be handed a name it cannot read, so it was \
+         left as it is.\n\
+         Rename the file to have it formatted, or exclude it.",
+        .path.display()
+    )]
+    NonUtf8Path { path: PathBuf },
+
+    #[error(
         "The permissions of {} could not be given to its rewritten copy, so it was left as \
          it is: {source}",
         .path.display()
@@ -565,6 +573,7 @@ impl Error {
             Self::PreviewNotSingleFile { .. } => plain("preview-not-single-file"),
             Self::ChangedDuringRun { path } => at("changed-during-run", path),
             Self::ReadOnly { path } => at("read-only", path),
+            Self::NonUtf8Path { path } => at("non-utf8-path", path),
             Self::PermissionsNotKept { path, .. } => at("permissions-not-kept", path),
             Self::Io { path, source } => attached("io", path, source.to_string()),
             Self::Usage(_) => plain("usage"),

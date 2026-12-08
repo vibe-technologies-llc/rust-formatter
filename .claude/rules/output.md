@@ -29,6 +29,13 @@ paths:
   and `exit_code` are always present. `--print-settings` prints its own `{settings, sources, layers,
   config-sources}` object instead of an envelope. Only clap's own parse errors stay plain text on stderr.
 - Warnings (TOML 1.1 syntax, version skips, walk notes) never change the exit code.
+- Every warning a run raises reaches the JSON `warnings`, none goes to stderr under
+  `--message-format json`: `runner::announce` prints a preflight note in text and holds it for
+  `FormatResult.warnings` in JSON (the toolchain notes, and the missing-cargo note the
+  `MetadataCache` collects); `collect_files` returns its walk warnings through `Plan.warnings`.
+  Verbose notes are not warnings and stay on stderr.
+- `FileOutcome.note` / the JSON per-file `note` says what a diff cannot (`line endings only`); a
+  file carrying one has no diff. Adding the key did not bump `ENVELOPE_VERSION`: it is optional.
 - `FormatResult.alerts` are warnings `--quiet` does not hide (a file rustfmt never settled on, which
   the next `--check` will flag). `report_run` prints them whatever `quiet` says and appends them to
   the JSON `warnings`.

@@ -246,6 +246,7 @@ pub struct ReportFile<'a> {
     /// `None` for a listing, which names files without judging them.
     pub verdict: Option<Verdict>,
     pub diff: Option<&'a str>,
+    pub note: Option<&'a str>,
 }
 
 /// One envelope for every mode. The alternative was a JSON branch per mode,
@@ -299,6 +300,7 @@ impl<'a> Report<'a> {
                 language: outcome.language,
                 verdict: Some(outcome.status.into()),
                 diff: outcome.diff.as_deref(),
+                note: outcome.note.as_deref(),
             })
             .collect();
 
@@ -309,6 +311,7 @@ impl<'a> Report<'a> {
                 language: language_of(path),
                 verdict: Some(Verdict::Errored),
                 diff: None,
+                note: None,
             })
         }));
 
@@ -336,6 +339,7 @@ impl<'a> Report<'a> {
                 },
                 status: file.verdict.map(Verdict::as_str),
                 diff: file.diff,
+                note: file.note,
             })
             .collect();
 
@@ -378,6 +382,8 @@ struct JsonFile<'a> {
     status: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     diff: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -714,6 +720,7 @@ mod tests {
                     language: Kind::Rust,
                     status: FileStatus::NeedsFormatting,
                     diff: None,
+                    note: None,
                 })
                 .collect(),
             file_errors: Vec::new(),

@@ -10,7 +10,7 @@ use std::{
 use assert_cmd::Command;
 use predicates::prelude::PredicateBooleanExt;
 use tempfile::tempdir;
-use toolchain::{needs_nightly, nightly_available};
+use toolchain::{needs_nightly, needs_stable, nightly_available, stable_available};
 
 const DIRTY_RS: &str = "fn  main( ){let x=1;}\n";
 const CLEAN_RS: &str = "fn main() {\n    let x = 1;\n}\n";
@@ -1805,4 +1805,282 @@ fn a_run_where_only_errors_happened_says_so() {
         .failure()
         .code(2)
         .stderr(predicates::str::contains("Format failed: 1 error"));
+}
+
+// ---------------------------------------------------- final newline, line endings
+
+fn apply_patch_from_root(diff: &str, workdir: &Path) -> std::process::Output {
+    let patch = workdir.join("d.patch");
+
+    fs::write(&patch, diff).unwrap();
+
+    StdCommand::new("git")
+        .args(["apply", "--unsafe-paths", "-p0"])
+        .arg(&patch)
+        .current_dir("/")
+        .output()
+        .unwrap()
+}
+
+fn check_diff_applies_and_matches_a_write_run(toolchain: &str, source: &str, expected: &str) {
+    let temp = tempdir().unwrap();
+    let file = write(&temp.path().join("a.rs"), source);
+
+    let assert = formatter()
+        .args(["--check", "--color", "never", "--toolchain", toolchain])
+        .arg(&file)
+        .assert()
+        .failure()
+        .code(1);
+    let diff = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+
+    assert!(!diff.contains("\n+\n"), "{diff}");
+
+    let applied = apply_patch_from_root(&diff, temp.path());
+
+    assert!(
+        applied.status.success(),
+        "git apply rejected the diff: {}\n{diff}",
+        String::from_utf8_lossy(&applied.stderr)
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), expected);
+
+    let written = write(&temp.path().join("w.rs"), source);
+
+    formatter()
+        .args(["--toolchain", toolchain])
+        .arg(&written)
+        .assert()
+        .success();
+
+    assert_eq!(fs::read_to_string(&written).unwrap(), expected);
+}
+
+#[test]
+fn a_check_diff_of_a_file_without_a_final_newline_applies_cleanly() {
+    needs_nightly!();
+
+    check_diff_applies_and_matches_a_write_run("nightly", "fn  main() {}", "fn main() {}\n");
+    check_diff_applies_and_matches_a_write_run(
+        "nightly",
+        "fn a() {}\n\nfn  b() {}",
+        "fn a() {}\n\nfn b() {}\n",
+    );
+}
+
+#[test]
+fn a_check_diff_without_a_final_newline_applies_cleanly_on_stable() {
+    needs_stable!();
+
+    check_diff_applies_and_matches_a_write_run("stable", "fn  main() {}", "fn main() {}\n");
+}
+
+#[test]
+fn a_change_of_line_endings_only_is_named_in_text_and_json() {
+    needs_nightly!();
+
+    let temp = tempdir().unwrap();
+    let file = write(&temp.path().join("a.rs"), CLEAN_RS);
+
+    let text = formatter()
+        .args(["--check", "--config", "newline_style=Windows"])
+        .arg(&file)
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicates::str::contains("line endings only"))
+        .stderr(predicates::str::contains("CRLF"))
+        .stderr(predicates::str::contains("1 file needs formatting"))
+        .get_output()
+        .clone();
+
+    assert!(text.stdout.is_empty(), "{:?}", text.stdout);
+
+    let value = json_of(
+        formatter()
+            .args([
+                "--check",
+                "--message-format",
+                "json",
+                "--config",
+                "newline_style=Windows",
+            ])
+            .arg(&file),
+    );
+    let entry = &value["files"][0];
+
+    assert_eq!(value["exit_code"], 1, "{value}");
+    assert_eq!(entry["status"], "needs-formatting", "{value}");
+    assert!(entry.get("diff").is_none(), "{value}");
+    assert!(
+        entry["note"]
+            .as_str()
+            .is_some_and(|note| note.contains("line endings only") && note.contains("CRLF")),
+        "{value}"
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), CLEAN_RS);
+}
+
+#[test]
+fn a_change_of_line_endings_only_is_named_on_stable_too() {
+    needs_stable!();
+
+    let temp = tempdir().unwrap();
+    let file = write(&temp.path().join("a.rs"), CLEAN_RS);
+
+    formatter()
+        .args([
+            "--check",
+            "--toolchain",
+            "stable",
+            "--config",
+            "newline_style=Windows",
+        ])
+        .arg(&file)
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicates::str::contains("line endings only"));
+}
+
+// ------------------------------------------------------ warnings in the envelope
+
+#[test]
+fn the_toolchain_warning_reaches_the_json_envelope_and_not_stderr() {
+    needs_stable!();
+
+    let temp = tempdir().unwrap();
+    let file = write(&temp.path().join("a.rs"), CLEAN_RS);
+
+    let output = formatter()
+        .args([
+            "--check",
+            "--toolchain",
+            "stable",
+            "--message-format",
+            "json",
+        ])
+        .arg(&file)
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let warnings = value["warnings"].as_array().unwrap();
+
+    assert!(
+        warnings.iter().any(|warning| warning
+            .as_str()
+            .is_some_and(|text| text.contains("is not a nightly rustfmt"))),
+        "{value}"
+    );
+    assert!(output.stderr.is_empty(), "{:?}", output.stderr);
+}
+
+#[test]
+fn the_toolchain_warning_is_printed_once_in_text() {
+    needs_stable!();
+
+    let temp = tempdir().unwrap();
+    let file = write(&temp.path().join("a.rs"), CLEAN_RS);
+
+    let output = formatter()
+        .args(["--check", "--toolchain", "stable"])
+        .arg(&file)
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+
+    assert_eq!(
+        stderr.matches("is not a nightly rustfmt").count(),
+        1,
+        "{stderr}"
+    );
+}
+
+// ------------------------------------------------------- names that are not UTF-8
+
+#[cfg(unix)]
+fn non_utf8_name() -> std::ffi::OsString {
+    use std::os::unix::ffi::OsStringExt;
+
+    std::ffi::OsString::from_vec(b"bad\xff.rs".to_vec())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_name_that_is_not_utf8_is_a_per_file_error_and_leaves_no_ice_file() {
+    needs_nightly!();
+
+    let temp = tempdir().unwrap();
+    let work = tempdir().unwrap();
+    let bad = temp.path().join(non_utf8_name());
+
+    fs::write(&bad, DIRTY_RS).unwrap();
+    write(&temp.path().join("good.rs"), DIRTY_RS);
+
+    let output = formatter()
+        .current_dir(work.path())
+        .args(["--check", "--message-format", "json"])
+        .arg(temp.path())
+        .assert()
+        .failure()
+        .code(2)
+        .get_output()
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let errors = value["errors"].as_array().unwrap();
+
+    assert_eq!(errors.len(), 1, "{value}");
+    assert_eq!(errors[0]["code"], "non-utf8-path", "{value}");
+    assert!(
+        errors[0]["path"]
+            .as_str()
+            .is_some_and(|path| path.contains("bad\u{fffd}.rs")),
+        "{value}"
+    );
+    assert_eq!(value["summary"]["errors"], 1, "{value}");
+    assert!(
+        value["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|file| file["status"] == "needs-formatting"
+                && file["path"]
+                    .as_str()
+                    .is_some_and(|path| path.ends_with("good.rs"))),
+        "{value}"
+    );
+
+    let strays: Vec<_> = fs::read_dir(work.path())
+        .unwrap()
+        .chain(fs::read_dir(temp.path()).unwrap())
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name.to_string_lossy().starts_with("rustc-ice"))
+        .collect();
+
+    assert!(strays.is_empty(), "{strays:?}");
+    assert_eq!(fs::read_to_string(&bad).unwrap(), DIRTY_RS);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_name_that_is_not_utf8_is_refused_by_a_write_run_too() {
+    needs_nightly!();
+
+    let temp = tempdir().unwrap();
+    let bad = temp.path().join(non_utf8_name());
+
+    fs::write(&bad, DIRTY_RS).unwrap();
+
+    formatter()
+        .arg(&bad)
+        .assert()
+        .failure()
+        .code(2)
+        .stderr(predicates::str::contains("is not valid UTF-8"));
+
+    assert_eq!(fs::read_to_string(&bad).unwrap(), DIRTY_RS);
 }

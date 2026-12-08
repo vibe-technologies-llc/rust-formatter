@@ -182,6 +182,7 @@ impl Staged {
                         options.diff_context,
                     )
                 }),
+                note: None,
             }
         } else {
             blob.replace(&buffer.product)?;
@@ -190,6 +191,7 @@ impl Staged {
                 language: buffer.language,
                 status: FileStatus::Formatted,
                 diff: None,
+                note: None,
             }
         };
 
