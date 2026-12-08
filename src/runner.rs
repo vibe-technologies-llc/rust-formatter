@@ -1364,17 +1364,22 @@ fn run_one_target(
     for path in &toml_files {
         jobs.push(Box::new(
             move |state: &mut WorkerState, control: &pool::Control| {
-                match format_toml_file(
-                    path,
-                    toml_job,
-                    &mut state.bytes,
-                    &mut state.toml,
-                    &mut state.fresh,
-                ) {
+                let status = pool::catch(|| {
+                    format_toml_file(
+                        path,
+                        toml_job,
+                        &mut state.bytes,
+                        &mut state.toml,
+                        &mut state.fresh,
+                    )
+                })
+                .unwrap_or_else(|payload| {
+                    TomlFileStatus::Failed(Error::format_panicked(path, &*payload))
+                });
+
+                match status {
                     TomlFileStatus::Clean => {}
                     TomlFileStatus::Changed(file) => state.toml.changed.push(file),
-                    // Stop scheduling, but keep what is already on disk: an early
-                    // exit must not lose the record of files this run rewrote.
                     TomlFileStatus::Failed(err) => {
                         state.toml.errors.push(err);
                         if options.fail_fast {
@@ -1424,53 +1429,44 @@ fn run_one_target(
         && !(options.fail_fast && format_failed)
         && let (Some(rustfmt), Some(metadata)) = (plan.rustfmt.as_ref(), metadata)
     {
-        let selected = plan.selected();
-        let extras = within(
-            named_scope(target),
-            path_attribute_modules(
-                &selected, target, metadata, options, selector, rustfmt, streams,
-            )?,
-        );
-        if !extras.is_empty() {
-            let extra_plan = prepare_rust_plan(
-                extras,
-                plan.skip_children,
-                options,
-                Some(metadata),
-                rustfmt,
-                streams,
-            )?;
+        let extra_plan =
+            path_attribute_plan(&plan, target, metadata, options, selector, rustfmt, streams);
 
-            rust.files += extra_plan.files;
+        match extra_plan {
+            Ok(Some(extra_plan)) => {
+                rust.files += extra_plan.files;
 
-            let mut extra_jobs = Vec::new();
+                let mut extra_jobs = Vec::new();
 
-            enqueue_rust(
-                &mut extra_jobs,
-                &extra_plan,
-                options,
-                streams,
-                &cache,
-                false,
-            );
+                enqueue_rust(
+                    &mut extra_jobs,
+                    &extra_plan,
+                    options,
+                    streams,
+                    &cache,
+                    false,
+                );
 
-            let (extra_states, extra_panics) =
-                pool::run(extra_jobs, options.worker_threads(), WorkerState::default);
+                let (extra_states, extra_panics) =
+                    pool::run(extra_jobs, options.worker_threads(), WorkerState::default);
 
-            errors.extend(
-                extra_panics
-                    .into_iter()
-                    .map(|payload| Error::thread_panicked(&*payload)),
-            );
-            for state in extra_states {
-                if state.rust.code != 0 {
-                    rust.code = state.rust.code;
+                errors.extend(
+                    extra_panics
+                        .into_iter()
+                        .map(|payload| Error::thread_panicked(&*payload)),
+                );
+                for state in extra_states {
+                    if state.rust.code != 0 {
+                        rust.code = state.rust.code;
+                    }
+                    rust.changed.extend(state.rust.changed);
+                    rust.errors.extend(state.rust.errors);
+                    rust.warnings.extend(state.rust.warnings);
+                    fresh.extend(state.fresh);
                 }
-                rust.changed.extend(state.rust.changed);
-                rust.errors.extend(state.rust.errors);
-                rust.warnings.extend(state.rust.warnings);
-                fresh.extend(state.fresh);
             }
+            Ok(None) => {}
+            Err(err) => errors.push(err),
         }
     }
 
@@ -1487,6 +1483,37 @@ fn run_one_target(
         warnings,
         target: formatted_target(target, options, metadata),
     })
+}
+
+fn path_attribute_plan<'a>(
+    plan: &RustPlan<'a>,
+    target: &TargetKind,
+    metadata: &CargoMetadata,
+    options: &FormatterOptions,
+    selector: &Selector,
+    rustfmt: &'a Rustfmt,
+    streams: &Streams<'_>,
+) -> Result<Option<RustPlan<'a>>> {
+    let selected = plan.selected();
+    let extras = within(
+        named_scope(target),
+        path_attribute_modules(
+            &selected, target, metadata, options, selector, rustfmt, streams,
+        )?,
+    );
+
+    if extras.is_empty() {
+        return Ok(None);
+    }
+    prepare_rust_plan(
+        extras,
+        plan.skip_children,
+        options,
+        Some(metadata),
+        rustfmt,
+        streams,
+    )
+    .map(Some)
 }
 
 fn cache_identity(options: &FormatterOptions) -> String {
@@ -1671,6 +1698,15 @@ struct RustOutcome {
     warnings: Vec<String>,
     unconfirmed: Vec<PathBuf>,
     unsettled: Vec<PathBuf>,
+}
+
+impl RustOutcome {
+    fn absorb_check(&mut self, path: &Path, check: impl FnOnce() -> Option<FileOutcome>) {
+        match guarded(path, || Ok(check())) {
+            Ok(found) => self.changed.extend(found),
+            Err(err) => self.errors.push(err),
+        }
+    }
 }
 
 /// Everything the Rust half decides before a worker starts: which files, at
@@ -2438,7 +2474,7 @@ fn run_rustfmt_chunks(
     };
     match mode {
         RustfmtMode::Check => check_chunks_by_text(&files, options, rustfmt, args),
-        RustfmtMode::Write => write_chunks(&files, options, rustfmt, streams, args),
+        RustfmtMode::Write => Ok(write_chunks(&files, options, rustfmt, streams, args)),
     }
 }
 
@@ -2485,9 +2521,7 @@ fn check_chunks(
         for file in reported.files {
             let path = simplify_path(PathBuf::from(&file.name));
 
-            outcome
-                .changed
-                .extend(check_one(&path, &file.mismatches, options, args));
+            outcome.absorb_check(&path, || check_one(&path, &file.mismatches, options, args));
             examined.insert(path);
         }
 
@@ -2496,8 +2530,9 @@ fn check_chunks(
         }
         for path in chunk {
             let path = simplify_path(path.clone());
+
             if !examined.contains(&path) && path.is_file() {
-                outcome.changed.extend(check_one(&path, &[], options, args));
+                outcome.absorb_check(&path, || check_one(&path, &[], options, args));
             }
         }
     }
@@ -2557,7 +2592,16 @@ fn check_chunks_by_text(
                 outcome.unconfirmed.push(path.clone());
                 continue;
             };
-            let after = finish_rust(normalize_formatted_rust(after), options);
+            let finished = guarded(path, || {
+                Ok(finish_rust(normalize_formatted_rust(after), options))
+            });
+            let after = match finished {
+                Ok(after) => after,
+                Err(err) => {
+                    outcome.errors.push(err);
+                    continue;
+                }
+            };
 
             if encode_source(&after, source) == *bytes {
                 continue;
@@ -2864,11 +2908,18 @@ fn write_chunks(
     rustfmt: &Rustfmt,
     streams: &Streams<'_>,
     args: BatchArgs<'_>,
-) -> Result<RustOutcome> {
+) -> RustOutcome {
     let mut outcome = RustOutcome::default();
 
     for chunk in files.chunks(RUSTFMT_CHUNK_SIZE) {
-        let part = write_chunk(chunk, options, rustfmt, args)?;
+        let part = match write_chunk(chunk, options, rustfmt, args) {
+            Ok(part) => part,
+            Err(err) => {
+                outcome.code = 1;
+                outcome.errors.push(err);
+                continue;
+            }
+        };
 
         if part.code != 0 {
             outcome.code = part.code;
@@ -2887,7 +2938,7 @@ fn write_chunks(
             ));
         }
     }
-    Ok(outcome)
+    outcome
 }
 
 struct WriteChunk {
@@ -2926,22 +2977,29 @@ fn write_chunk(
             continue;
         };
 
-        let written = write_formatted_rust(
-            path,
-            bytes,
-            source,
-            after,
-            options,
-            rustfmt,
-            args,
-            &mut outcome,
-        );
+        let written = guarded(path, || {
+            write_formatted_rust(
+                path,
+                bytes,
+                source,
+                after,
+                options,
+                rustfmt,
+                args,
+                &mut outcome,
+            )
+        });
+
         if let Err(err) = written {
             outcome.code = 1;
             outcome.errors.push(err);
         }
     }
     Ok(outcome)
+}
+
+fn guarded<T>(path: &Path, body: impl FnOnce() -> Result<T>) -> Result<T> {
+    pool::catch(body).unwrap_or_else(|payload| Err(Error::format_panicked(path, &*payload)))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3815,6 +3873,9 @@ struct TomlJob<'a> {
     cache_key: u128,
 }
 
+#[cfg(test)]
+const PANICS_UNDER_TEST: &str = "panics-under-test.toml";
+
 fn format_toml_file(
     path: &Path,
     job: TomlJob<'_>,
@@ -3822,6 +3883,13 @@ fn format_toml_file(
     notes: &mut TomlOutcome,
     fresh: &mut Vec<Fingerprint>,
 ) -> TomlFileStatus {
+    #[cfg(test)]
+    assert_ne!(
+        path.file_name(),
+        Some(PANICS_UNDER_TEST.as_ref()),
+        "{PANICS_UNDER_TEST} asked to panic"
+    );
+
     match read_and_format_toml(path, job, bytes, notes, fresh) {
         Ok(status) => status,
         Err(err) => TomlFileStatus::Failed(err),
@@ -5851,5 +5919,96 @@ error[E0670]: `async fn` is not permitted in Rust 2015
             notes.iter().any(|note| note.contains("nothing to drop")),
             "{notes:?}"
         );
+    }
+
+    #[test]
+    fn a_panicking_rust_file_is_recorded_and_the_next_one_still_checked() {
+        let mut outcome = RustOutcome::default();
+
+        outcome.absorb_check(Path::new("a.rs"), || panic!("post-pass gave up"));
+        outcome.absorb_check(Path::new("b.rs"), || {
+            Some(rust_outcome(
+                Path::new("b.rs"),
+                FileStatus::NeedsFormatting,
+                None,
+            ))
+        });
+
+        let diagnostic = outcome.errors[0].diagnostic();
+
+        assert_eq!(outcome.errors.len(), 1);
+        assert_eq!(diagnostic.code, "format-panicked");
+        assert_eq!(diagnostic.path, Some(Path::new("a.rs")));
+        assert!(diagnostic.message.contains("post-pass gave up"));
+        assert_eq!(outcome.changed.len(), 1);
+        assert_eq!(outcome.changed[0].path, Path::new("b.rs"));
+    }
+
+    fn run_with_a_panicking_toml_file(jobs: usize) {
+        let temp = tempfile::tempdir().unwrap();
+        let rewritten = temp.path().join("a.toml");
+        let panicking = temp.path().join(PANICS_UNDER_TEST);
+
+        fs::write(&rewritten, "foo={path=\"x\"}\n").unwrap();
+        fs::write(&panicking, "foo={path=\"x\"}\n").unwrap();
+
+        let options = FormatterOptions {
+            jobs: NonZeroUsize::new(jobs),
+            cache: false,
+            message_format: MessageFormat::Json,
+            selection: SelectionOptions {
+                languages: Languages::Toml,
+                ..SelectionOptions::default()
+            },
+            ..FormatterOptions::for_path(temp.path())
+        };
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+
+        let code = crate::run(&options, &Streams::plain(&mut out, &mut err));
+        let report: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        let errors = report["errors"].as_array().unwrap();
+        let files = report["files"].as_array().unwrap();
+
+        assert_eq!(code, 2);
+        assert_eq!(report["exit_code"], 2);
+        assert_eq!(errors.len(), 1, "{report}");
+        assert_eq!(errors[0]["code"], "format-panicked");
+        assert!(
+            errors[0]["path"]
+                .as_str()
+                .unwrap()
+                .ends_with(PANICS_UNDER_TEST),
+            "{report}"
+        );
+        assert!(
+            errors[0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("asked to panic"),
+            "{report}"
+        );
+        assert!(
+            files.iter().any(|file| file["path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with("a.toml"))
+                && file["status"] == "formatted"),
+            "{report}"
+        );
+        assert_eq!(
+            fs::read_to_string(&rewritten).unwrap(),
+            "foo.path = \"x\"\n"
+        );
+        assert!(err.is_empty(), "{}", String::from_utf8_lossy(&err));
+    }
+
+    #[test]
+    fn a_panic_on_the_calling_thread_is_reported_against_its_file() {
+        run_with_a_panicking_toml_file(1);
+    }
+
+    #[test]
+    fn a_panic_among_several_workers_is_reported_against_its_file() {
+        run_with_a_panicking_toml_file(4);
     }
 }

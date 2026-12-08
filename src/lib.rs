@@ -100,9 +100,10 @@ pub fn run(options: &FormatterOptions, streams: &Streams<'_>) -> i32 {
 pub fn run_reporting(options: &FormatterOptions, streams: &Streams<'_>) -> (i32, Vec<PathBuf>) {
     let mut written = Vec::new();
 
-    let code = match execute(options, streams, &mut written) {
-        Ok(code) => code,
-        Err(err) => report_fatal(err, options, streams),
+    let code = match pool::catch(|| execute(options, streams, &mut written)) {
+        Ok(Ok(code)) => code,
+        Ok(Err(err)) => report_fatal(err, options, streams),
+        Err(payload) => report_fatal(Error::thread_panicked(&*payload), options, streams),
     };
     (code, written)
 }

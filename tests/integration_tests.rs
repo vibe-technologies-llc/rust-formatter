@@ -2404,3 +2404,84 @@ fn newline_style_decides_the_line_endings_written() {
         assert_eq!(fs::read(&lf).unwrap(), b"fn main() {}\r\n", "{toolchain}");
     }
 }
+
+#[cfg(unix)]
+fn rustfmt_vanishing_after_its_stdin_pass(dir: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let found = Command::new("rustup")
+        .args(["which", "rustfmt", "--toolchain", "nightly"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())?;
+    let real = String::from_utf8(found.stdout).unwrap();
+    let shim = dir.join("rustfmt");
+
+    fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\n\
+             for arg in \"$@\"; do case \"$arg\" in *.rs) exec '{real}' \"$@\";; esac; done\n\
+             case \"$*\" in *'--emit stdout'*) '{real}' \"$@\"; status=$?; rm -f \"$0\"; exit $status;; esac\n\
+             exec '{real}' \"$@\"\n",
+            real = real.trim(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+    Some(shim)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_spawn_failure_after_the_pool_keeps_the_files_already_rewritten() {
+    needs_nightly!();
+
+    let bin = tempdir().unwrap();
+    let Some(shim) = rustfmt_vanishing_after_its_stdin_pass(bin.path()) else {
+        return;
+    };
+    let project = tempdir().unwrap();
+    let lib = project.path().join("src/lib.rs");
+
+    fs::create_dir_all(project.path().join("src/inner")).unwrap();
+    fs::write(
+        project.path().join("Cargo.toml"),
+        "[package]\nname = \"vanishing\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    fs::write(&lib, "#[path = \"inner/m.rs\"]\nmod m;\npub fn f(  ) {}\n").unwrap();
+    fs::write(project.path().join("src/inner/m.rs"), "pub fn g() {}\n").unwrap();
+
+    let output = formatter()
+        .current_dir(project.path())
+        .env("RUSTFMT", &shim)
+        .args(["--rust-only", "--message-format", "json"])
+        .arg(project.path())
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let errors = report["errors"].as_array().unwrap();
+    let files = report["files"].as_array().unwrap();
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(report["exit_code"], 2);
+    assert!(!shim.exists());
+    assert!(
+        errors
+            .iter()
+            .any(|error| error["code"] == "command-execution-failed"),
+        "{report}"
+    );
+    assert!(
+        files.iter().any(|file| file["path"]
+            .as_str()
+            .is_some_and(|path| path.ends_with("lib.rs"))
+            && file["status"] == "formatted"),
+        "{report}"
+    );
+    assert_eq!(
+        fs::read_to_string(&lib).unwrap(),
+        "#[path = \"inner/m.rs\"]\nmod m;\npub fn f() {}\n"
+    );
+}

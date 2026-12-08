@@ -51,7 +51,9 @@ paths:
   changes is not re-added (that would stage them too); it is reported as a warning.
 - `--watch` re-plans the original request on each debounced batch rather than feeding changed
   paths back in, because a file list bypasses gitignore; the cache makes untouched files hits. It
-  ignores events for files the run itself just wrote (`lib::run_reporting`).
+  ignores events for files the run itself just wrote (`lib::run_reporting`). A failure in one
+  iteration, a panic included (`watch::iterate` catches it through `pool::catch`), is reported and
+  the watch goes on: the next save is likely the fix.
 - The hook (`hook.rs`) is a `sh` script that resolves `rust-formatter` on `PATH` first and falls
   back to the absolute path it was installed from, so a re-install picks up an upgraded binary. A
   missing formatter fails the commit. The script is written through a temporary file in the hooks

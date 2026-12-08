@@ -1,14 +1,7 @@
-//! One pool of workers for a whole target.
-//!
-//! Both languages and every edition group draw from the same queue, so `-j N`
-//! means N units of work in flight rather than N per half. The jobs are built
-//! before any worker starts, which is what lets a chunk carry a borrowed
-//! configuration path and what makes the ordering -- heaviest first -- the
-//! scheduling decision it is.
-
 use std::{
     any::Any,
     collections::VecDeque,
+    panic::{self, AssertUnwindSafe},
     sync::{
         Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -16,12 +9,8 @@ use std::{
     thread,
 };
 
-/// One unit of work. The `Control` handle is how a job that fails stops the
-/// ones that have not started yet.
 pub type Job<'a, S> = Box<dyn FnOnce(&mut S, &Control) + Send + 'a>;
 
-/// Whatever a panicking worker carried, for the caller to turn into its own
-/// error type.
 pub type Panic = Box<dyn Any + Send + 'static>;
 
 #[derive(Debug, Default)]
@@ -30,9 +19,6 @@ pub struct Control {
 }
 
 impl Control {
-    /// Stop scheduling. Work already running finishes: a formatter that
-    /// abandoned a half-written file would be worse than one that did too
-    /// much.
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
     }
@@ -42,10 +28,10 @@ impl Control {
     }
 }
 
-/// Run `jobs` across at most `workers` threads and return each worker's state.
-///
-/// The calling thread is one of the workers, so a run never has more threads
-/// alive than it was asked for.
+pub fn catch<T>(body: impl FnOnce() -> T) -> Result<T, Panic> {
+    panic::catch_unwind(AssertUnwindSafe(body))
+}
+
 pub fn run<S: Send>(
     jobs: Vec<Job<'_, S>>,
     workers: usize,
@@ -66,22 +52,23 @@ pub fn run<S: Send>(
                 let queue = &queue;
                 let control = &control;
                 scope.spawn(move || {
-                    work(queue, control, &mut state);
-                    state
+                    let panics = work(queue, control, &mut state);
+                    (state, panics)
                 })
             })
             .collect();
 
         let mut own = new_state();
 
-        work(&queue, &control, &mut own);
-
+        let mut panics = work(&queue, &control, &mut own);
         let mut states = vec![own];
-        let mut panics = Vec::new();
 
         for handle in handles {
             match handle.join() {
-                Ok(state) => states.push(state),
+                Ok((state, caught)) => {
+                    states.push(state);
+                    panics.extend(caught);
+                }
                 Err(payload) => panics.push(payload),
             }
         }
@@ -89,19 +76,23 @@ pub fn run<S: Send>(
     })
 }
 
-fn work<S>(queue: &Mutex<VecDeque<Job<'_, S>>>, control: &Control, state: &mut S) {
+fn work<S>(queue: &Mutex<VecDeque<Job<'_, S>>>, control: &Control, state: &mut S) -> Vec<Panic> {
+    let mut panics = Vec::new();
+
     loop {
         if control.stopped() {
-            return;
+            return panics;
         }
 
         let job = queue
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .pop_front();
-        let Some(job) = job else { return };
+        let Some(job) = job else { return panics };
 
-        job(state, control);
+        if let Err(payload) = catch(|| job(state, control)) {
+            panics.push(payload);
+        }
     }
 }
 
@@ -110,6 +101,7 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     use super::*;
+    use crate::Error;
 
     #[test]
     fn every_job_runs_exactly_once() {
@@ -131,8 +123,6 @@ mod tests {
         assert_eq!(states.iter().sum::<usize>(), 1000);
     }
 
-    /// The cap is the point: a pool asked for four threads must not be five,
-    /// however many jobs it is given.
     #[test]
     fn no_more_threads_are_used_than_asked_for() {
         let live = AtomicUsize::new(0);
@@ -155,8 +145,6 @@ mod tests {
         assert!(peak.load(Ordering::SeqCst) <= 4);
     }
 
-    /// Stopping must not disable parallelism, which is what the old
-    /// `--fail-fast` did: it forced the serial path to get an early exit.
     #[test]
     fn stopping_leaves_running_work_alone_and_schedules_no_more() {
         let ran = AtomicUsize::new(0);
@@ -182,5 +170,46 @@ mod tests {
         let (states, panics) = run(Vec::<Job<'_, ()>>::new(), 8, || ());
 
         assert!(states.is_empty() && panics.is_empty());
+    }
+
+    const JOBS: usize = 64;
+    const PANICKING: usize = 7;
+
+    fn recorded_jobs<'a>() -> Vec<Job<'a, Vec<usize>>> {
+        (0..JOBS)
+            .map(|index| {
+                Box::new(move |state: &mut Vec<usize>, _: &Control| {
+                    state.push(index);
+
+                    assert_ne!(index, PANICKING, "job {index} gave up");
+                }) as Job<'a, Vec<usize>>
+            })
+            .collect()
+    }
+
+    fn assert_a_panic_is_contained(workers: usize) {
+        let (states, panics) = run(recorded_jobs(), workers, Vec::new);
+
+        let mut recorded: Vec<usize> = states.into_iter().flatten().collect();
+        let messages: Vec<String> = panics
+            .iter()
+            .map(|payload| Error::thread_panicked(&**payload).to_string())
+            .collect();
+
+        recorded.sort_unstable();
+
+        assert_eq!(recorded, (0..JOBS).collect::<Vec<_>>());
+        assert_eq!(messages.len(), 1);
+        assert!(messages[0].contains("job 7 gave up"), "{messages:?}");
+    }
+
+    #[test]
+    fn a_panicking_job_on_the_calling_thread_keeps_every_result() {
+        assert_a_panic_is_contained(1);
+    }
+
+    #[test]
+    fn a_panicking_job_among_several_workers_keeps_every_result() {
+        assert_a_panic_is_contained(4);
     }
 }

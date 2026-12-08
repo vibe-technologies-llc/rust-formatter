@@ -30,6 +30,7 @@ use crate::{
     cargo_config::{self, process_env},
     detector::{self, DirGate, TargetKind},
     error::Error,
+    pool,
     report::paint_error,
     runner::{self, FormatterOptions},
     selection::{Filter, Selector},
@@ -162,12 +163,24 @@ fn drive(
     Ok(0)
 }
 
-/// One iteration: re-plan, re-run, report.
-///
-/// A failure is reported and returns `Ok`. Ending the loop on the first
-/// unparseable file would defeat the point of watching: the next save is very
-/// likely the fix.
 fn iterate(
+    options: &FormatterOptions,
+    selector: &Selector,
+    streams: &Streams<'_>,
+    session: &mut Session,
+    self_only: bool,
+) -> Result<()> {
+    pool::catch(|| run_once(options, selector, streams, session, self_only)).unwrap_or_else(
+        |payload| {
+            let err = Error::thread_panicked(&*payload);
+            let _ = streams.paint_note(|out| paint_error(&err, out));
+
+            Ok(())
+        },
+    )
+}
+
+fn run_once(
     options: &FormatterOptions,
     selector: &Selector,
     streams: &Streams<'_>,

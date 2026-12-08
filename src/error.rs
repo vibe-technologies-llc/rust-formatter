@@ -194,8 +194,11 @@ pub enum Error {
     )]
     StdinIsATerminal,
 
-    #[error("A formatter worker thread panicked: {message}")]
+    #[error("The formatter panicked outside any one file: {message}")]
     ThreadPanicked { message: String },
+
+    #[error("Formatting {} panicked: {message}", .path.display())]
+    FormatPanicked { path: PathBuf, message: String },
 
     #[error(
         "--emit stdout writes one formatted file to standard output, but the \
@@ -323,12 +326,16 @@ impl Error {
     }
 
     pub fn thread_panicked(payload: &(dyn Any + Send)) -> Self {
-        let message = payload
-            .downcast_ref::<&'static str>()
-            .map(|text| (*text).to_string())
-            .or_else(|| payload.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "no message".to_string());
-        Self::ThreadPanicked { message }
+        Self::ThreadPanicked {
+            message: panic_message(payload),
+        }
+    }
+
+    pub fn format_panicked(path: impl Into<PathBuf>, payload: &(dyn Any + Send)) -> Self {
+        Self::FormatPanicked {
+            path: path.into(),
+            message: panic_message(payload),
+        }
     }
 
     /// The whole enum projected onto one shape. A new variant that forgets to
@@ -416,6 +423,13 @@ impl Error {
             Self::GitCommandFailed { .. } => plain("git-command-failed"),
             Self::StdinIsATerminal => plain("stdin-is-a-terminal"),
             Self::ThreadPanicked { .. } => plain("thread-panicked"),
+            Self::FormatPanicked { path, message } => Diagnostic {
+                code: "format-panicked",
+                path: Some(path),
+                line: None,
+                column: None,
+                message: format!("panicked: {message}"),
+            },
             Self::PreviewNotSingleFile { .. } => plain("preview-not-single-file"),
             Self::Io { path, source } => Diagnostic {
                 code: "io",
@@ -427,6 +441,14 @@ impl Error {
             Self::Usage(_) => plain("usage"),
         }
     }
+}
+
+fn panic_message(payload: &(dyn Any + Send)) -> String {
+    payload
+        .downcast_ref::<&'static str>()
+        .map(|text| (*text).to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "no message".to_string())
 }
 
 pub(crate) fn line_column(source: &str, offset: usize) -> Option<(usize, usize)> {
@@ -490,6 +512,17 @@ mod tests {
 
         assert!(opaque.to_string().ends_with("no message"));
         assert_eq!(opaque.diagnostic().code, "thread-panicked");
+    }
+
+    #[test]
+    fn a_panic_while_formatting_a_file_names_it_as_data() {
+        let error = Error::format_panicked("/tmp/a.toml", &"boom");
+        let diagnostic = error.diagnostic();
+
+        assert_eq!(diagnostic.code, "format-panicked");
+        assert_eq!(diagnostic.path, Some(Path::new("/tmp/a.toml")));
+        assert_eq!(diagnostic.message, "panicked: boom");
+        assert!(error.to_string().contains("/tmp/a.toml"));
     }
 
     #[test]

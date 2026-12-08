@@ -11,6 +11,19 @@
 - Exit codes: `0` nothing to do or everything written; `1` `--check`, `--list-different` or
   `hook status` found work or absence; `2` an error. A file that cannot be read, parsed or written
   does not stop the rest of the tree (unless `--fail-fast`); the run finishes and exits `2`.
+- A failure after files were already written (a later chunk's rustfmt spawn, the `#[path]` probe
+  after the pool) is an entry in the target's errors, never an `Err` that drops the outcomes, counts
+  and cache records gathered so far.
+- Panics unwind and are caught, never abort: the release profile does not set `panic = "abort"`,
+  and both binaries assert `cfg!(panic = "unwind")` at compile time. `pool::catch` is the one
+  catch. A panic while formatting one file (a TOML job, or the per-file step of a Rust chunk via
+  `runner::guarded`) is that file's `FormatPanicked` (`format-panicked`, path as data), handled
+  like any per-file failure. `pool::run` catches every job, so a panic it sees outside a per-file
+  catch keeps every worker's state and becomes `ThreadPanicked` (`thread-panicked`), as does one
+  escaping the whole run (`lib::run_reporting`, reported in the JSON envelope) or one `--watch`
+  iteration. Locks recover from poisoning with `PoisonError::into_inner`, and the pool never holds
+  its queue lock while a job runs. The runner's unit tests make a TOML file panic by naming it
+  `runner::PANICS_UNDER_TEST`, a check compiled only under `cfg(test)`.
 - A selection the caller narrowed (`--staged`, `--since`, `--files-from`, `--include`,
   `--exclude`, `--rust-only`, ...) that matches nothing exits `0` silently; a plain directory with
   nothing formattable exits `2`. A repository's own configured `exclude` does not count as
