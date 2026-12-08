@@ -556,7 +556,8 @@ knowing:
 
 - A frozen entry is a wall that [ordering](#ordering) never crosses. Entries
   before it and entries after it are still sorted, but none of them moves past
-  it. The lines of a region that close above an entry, through its `# fmt: on`
+  any of its lines, and a table whose headers are written on both sides of one
+  of them stays where it is. The lines of a region that close above an entry, through its `# fmt: on`
   marker, stay where they are while the entries below them are sorted, whether
   that entry is a key, a dotted key or a table header. Whatever entry the sort
   brings up under them keeps its first line in place: a dotted entry there keeps
@@ -813,6 +814,17 @@ anything is sorted, so a promoted table leaves the body, taking the blank line
 and comments above it along, and joins the headers.
 `--sort-grouped` cannot be combined with `--toml-max-blank-lines 0`, which would
 delete the blank lines it reads.
+
+A table whose headers are written in two groups belongs to neither, so its
+headers stay where they are and the tables around it are sorted on either side:
+
+```toml rf:fixed-point --sort-tables --sort-grouped
+[x.a]
+[dependencies]
+
+[dev-dependencies]
+[x.b]
+```
 
 ### What moves with what
 

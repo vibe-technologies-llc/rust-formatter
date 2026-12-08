@@ -9,32 +9,11 @@ use support::{
     generator::{GenDoc, Shape, arb_cargo_conventions_style, arb_doc},
     oracle,
     presets::{RUST_PRESETS, TOML_PRESETS},
-    profiles, proptest_config, regions,
+    profiles, proptest_config,
 };
 
 const COVERAGE_DRAWS: usize = 256;
 const MIN_DRAWS_PER_SHAPE: usize = 16;
-
-fn avoid_open_bugs(doc: &GenDoc, mut profile: Profile) -> Profile {
-    if doc.interleaves_headers() {
-        profile.style.sort_grouped = false;
-    }
-    if doc.interleaves_headers() && !regions(&doc.render()).is_empty() {
-        let style = &mut profile.style;
-
-        style.sort_tables = false;
-        style.sort_keys = false;
-        style.sort_deps = false;
-        style.sort_package = false;
-        style.sort_features = false;
-        style.sort_targets = false;
-    }
-    profile
-}
-
-fn check_generated(doc: &GenDoc, profile: Profile) -> Result<(), TestCaseError> {
-    check(&doc.render(), &avoid_open_bugs(doc, profile))
-}
 
 fn check(src: &str, profile: &Profile) -> Result<(), TestCaseError> {
     oracle::check(src, profile).map_err(|violation| {
@@ -72,13 +51,13 @@ proptest! {
     #[test]
     fn presets_hold_every_guarantee(doc in arb_doc()) {
         for profile in profiles() {
-            check_generated(&doc, profile)?;
+            check(&doc.render(), &profile)?;
         }
     }
 
     #[test]
     fn generated_styles_hold_every_guarantee(doc in arb_doc(), profile in arb_style()) {
-        check_generated(&doc, profile)?;
+        check(&doc.render(), &profile)?;
     }
 
     #[test]
@@ -86,7 +65,7 @@ proptest! {
         doc in arb_doc(),
         profile in arb_cargo_conventions_style(),
     ) {
-        check_generated(&doc, profile)?;
+        check(&doc.render(), &profile)?;
     }
 }
 
@@ -152,7 +131,6 @@ fn generated_styles_mostly_compare_comments_in_order() {
 }
 
 #[test]
-#[ignore = "open bug: sorting reorders the dotted keys inside braces that hold a comment outside the dotted entries' own decor"]
 fn sorting_leaves_dotted_keys_in_commented_braces_in_place() {
     let mut profile = default_profile();
 
@@ -169,7 +147,6 @@ fn sorting_leaves_dotted_keys_in_commented_braces_in_place() {
 }
 
 #[test]
-#[ignore = "open bug: --sort-tables --sort-grouped is not a fixed point when one table's headers sit in two groups"]
 fn grouped_table_sorting_is_a_fixed_point_with_a_table_split_across_groups() {
     let mut profile = default_profile();
 
@@ -216,7 +193,6 @@ fn promotion_indents_a_regrouped_dotted_line_in_one_pass() {
 }
 
 #[test]
-#[ignore = "open bug: sorting a table split by a frozen region moves another table across the region and is not a fixed point"]
 fn sorting_around_a_region_is_a_fixed_point_with_a_table_split_by_it() {
     let mut profile = default_profile();
 

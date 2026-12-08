@@ -548,36 +548,6 @@ impl GenDoc {
         out
     }
 
-    pub fn interleaves_headers(&self) -> bool {
-        let headers: Vec<Vec<&str>> = self
-            .items
-            .iter()
-            .filter_map(|item| match &item.body {
-                Body::Table { header, .. } => {
-                    Some(header.iter().map(|key| key.logical.as_str()).collect())
-                }
-                Body::Pair(_) => None,
-            })
-            .collect();
-        let shared = |one: &[&str], other: &[&str]| {
-            one.iter()
-                .zip(other)
-                .take_while(|(left, right)| left == right)
-                .count()
-        };
-
-        (0..headers.len()).any(|first| {
-            (first + 2..headers.len()).any(|last| {
-                let common = shared(&headers[first], &headers[last]);
-
-                common > 0
-                    && headers[first + 1..last]
-                        .iter()
-                        .any(|between| shared(&headers[first], between) < common)
-            })
-        })
-    }
-
     pub fn shapes(&self) -> BTreeSet<Shape> {
         let mut shapes = BTreeSet::new();
 
@@ -948,40 +918,15 @@ fn sanitize_value(value: GenValue) -> GenValue {
                 }
             }
 
-            let grouped = avoid_open_bugs_in_dotted_groups(&mut kept);
-
             GenValue::Inline {
                 trailing_comma: trailing_comma && !kept.is_empty(),
                 entries: kept,
                 multiline,
-                tail: tail.filter(|_| multiline && !grouped),
+                tail: tail.filter(|_| multiline),
             }
         }
         other => other,
     }
-}
-
-fn avoid_open_bugs_in_dotted_groups(entries: &mut [InlineEntry]) -> bool {
-    let mut heads: BTreeMap<String, usize> = BTreeMap::new();
-
-    for entry in entries.iter().filter(|entry| entry.path.len() > 1) {
-        *heads.entry(entry.path[0].logical.clone()).or_default() += 1;
-    }
-
-    let in_group = |entry: &InlineEntry| {
-        entry.path.len() > 1
-            && heads
-                .get(&entry.path[0].logical)
-                .is_some_and(|count| *count > 1)
-    };
-
-    for entry in entries.iter_mut() {
-        if in_group(entry) {
-            entry.notes.after_value = None;
-            entry.notes.after_comma = None;
-        }
-    }
-    entries.iter().any(in_group)
 }
 
 fn sanitize(doc: GenDoc) -> GenDoc {

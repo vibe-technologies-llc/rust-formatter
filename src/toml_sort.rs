@@ -106,7 +106,7 @@ fn walk(
         match item {
             Item::Value(value) => {
                 if !guard.guard().key_frozen(name) {
-                    walk_value(value, section, name, source, style);
+                    walk_value(value, section, name, source, style, false);
                 }
             }
             Item::Table(child) => {
@@ -139,23 +139,32 @@ fn walk(
     }
 }
 
-/// `section` is the section the entry was found in; `name` is its key. An inline
-/// table's own contents belong to the section one level down, which is what
-/// makes `serde = { version = "1" }` reachable for [`DEP_ORDER`].
-fn walk_value(value: &mut Value, section: Section, name: &str, source: &str, style: &TomlStyle) {
+fn walk_value(
+    value: &mut Value,
+    section: Section,
+    name: &str,
+    source: &str,
+    style: &TomlStyle,
+    braces_commented: bool,
+) {
     match value {
         Value::InlineTable(table) => {
             let inner = descend(section, name, false);
+            let commented = if table.is_dotted() {
+                braces_commented
+            } else {
+                inline_body_has_comment(table, source)
+            };
 
             if let Some(rule) = rule_for(inner, style)
-                && !inline_body_has_comment(table, source)
+                && !commented
             {
                 reorder_inline(table, rule);
             }
             for (key, child) in table.iter_mut() {
                 let child_name = key.get().to_owned();
 
-                walk_value(child, inner, &child_name, source, style);
+                walk_value(child, inner, &child_name, source, style, commented);
             }
         }
         Value::Array(array) => {
@@ -163,7 +172,7 @@ fn walk_value(value: &mut Value, section: Section, name: &str, source: &str, sty
                 sort_array(array, source);
             }
             for element in array.iter_mut() {
-                walk_value(element, Section::Other, "", source, style);
+                walk_value(element, Section::Other, "", source, style, false);
             }
         }
         _ => {}
@@ -322,11 +331,11 @@ fn reorder(
         table.insert_formatted(&key, item);
     }
 
-    set_body_blanks(table, source, &walls, &mut blanks.into_iter());
-
     if let Some(comment) = leading_comment {
         put_first_leaf_comment(table, source, &comment);
     }
+
+    set_body_blanks(table, source, &walls, &mut blanks.into_iter());
 
     let mut slots = slots.into_iter();
 
@@ -366,35 +375,176 @@ fn plan<'n>(
     guard: Guard<'_>,
 ) -> Plan<'n> {
     let mut seams = seams_of(table, guard);
+    let mut pinned = Vec::new();
+    let mut cuts = Vec::new();
 
     loop {
-        let walls: Vec<&str> = names
+        let frozen: Vec<&str> = names
             .iter()
             .copied()
             .zip(&seams)
             .filter(|(name, seam)| seam.is_none() && guard.touched(name))
             .map(|(name, _)| name)
             .collect();
-        let permutation = run_order(table, source, names, rule, grouped, &walls, &seams);
-
-        let handoffs = if permutation.is_identity() {
-            Ok(Vec::new())
-        } else {
-            handoffs_of(table, &walls, &seams, &permutation.order)
+        let bounds = Bounds {
+            frozen,
+            pinned: pinned.iter().map(|&at| names[at]).collect(),
+            cuts: cuts.clone(),
         };
+        let permutation = run_order(table, source, names, rule, grouped, &bounds, &seams);
 
-        match handoffs {
-            Ok(handoffs) => {
-                return Plan {
-                    walls,
-                    seams,
-                    permutation,
-                    handoffs,
-                };
+        if permutation.is_identity() {
+            return Plan {
+                walls: bounds.walls(),
+                seams,
+                permutation,
+                handoffs: Vec::new(),
+            };
+        }
+
+        match crossing(table, &bounds, &permutation.heads) {
+            Some(Crossing::Pin(straddling)) => {
+                for at in straddling {
+                    seams[at] = None;
+                    pinned.push(at);
+                }
             }
-            Err(at) => seams[at] = None,
+            Some(Crossing::Cut(at)) => cuts.push(at),
+            None => {
+                let walls = bounds.walls();
+
+                match handoffs_of(table, &walls, &seams, &permutation.order) {
+                    Ok(handoffs) => {
+                        return Plan {
+                            walls,
+                            seams,
+                            permutation,
+                            handoffs,
+                        };
+                    }
+                    Err(at) => seams[at] = None,
+                }
+            }
         }
     }
+}
+
+#[derive(Default)]
+struct Bounds<'n> {
+    frozen: Vec<&'n str>,
+    pinned: Vec<&'n str>,
+    cuts: Vec<usize>,
+}
+
+impl<'n> Bounds<'n> {
+    fn ends_run(&self, name: &str, own: Placement, placement: Placement) -> bool {
+        self.frozen.contains(&name) || (own == placement && self.pinned.contains(&name))
+    }
+
+    fn holds(&self, name: &str) -> bool {
+        self.frozen.contains(&name) || self.pinned.contains(&name)
+    }
+
+    fn walls(&self) -> Vec<&'n str> {
+        self.frozen.iter().chain(&self.pinned).copied().collect()
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Crossing {
+    Pin(Vec<usize>),
+    Cut(usize),
+}
+
+struct HeaderSpan {
+    index: usize,
+    positions: Vec<isize>,
+}
+
+impl HeaderSpan {
+    fn contains(&self, position: isize) -> bool {
+        let lowest = self.positions.iter().min();
+        let highest = self.positions.iter().max();
+
+        lowest.is_some_and(|&lowest| lowest < position)
+            && highest.is_some_and(|&highest| position < highest)
+    }
+
+    fn lies_above(&self, position: isize) -> bool {
+        self.positions.iter().all(|&own| own > position)
+    }
+}
+
+fn crossing(table: &Table, bounds: &Bounds<'_>, heads: &[bool]) -> Option<Crossing> {
+    let mut runs: Vec<Vec<HeaderSpan>> = Vec::new();
+    let mut fixed: Vec<isize> = Vec::new();
+
+    for (index, (name, item)) in table.iter().enumerate() {
+        if Placement::of(item) != Placement::Header {
+            continue;
+        }
+
+        let positions: Vec<isize> = header_lines(name, item)
+            .into_iter()
+            .map(|(position, _)| position)
+            .collect();
+
+        if bounds.holds(name) {
+            fixed.extend(positions);
+            continue;
+        }
+
+        let span = HeaderSpan { index, positions };
+
+        match runs.last_mut() {
+            Some(run) if !heads[index] => run.push(span),
+            _ => runs.push(vec![span]),
+        }
+    }
+
+    for (at, run) in runs.iter().enumerate() {
+        let mut foreign: Vec<isize> = runs
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != at)
+            .flat_map(|(_, other)| other.iter().flat_map(|span| span.positions.iter().copied()))
+            .chain(fixed.iter().copied())
+            .collect();
+
+        foreign.sort_unstable();
+
+        let whole = HeaderSpan {
+            index: run[0].index,
+            positions: run
+                .iter()
+                .flat_map(|span| span.positions.iter().copied())
+                .collect(),
+        };
+        let Some(&inside) = foreign.iter().find(|&&position| whole.contains(position)) else {
+            continue;
+        };
+
+        let straddling: Vec<usize> = run
+            .iter()
+            .filter(|span| span.contains(inside))
+            .map(|span| span.index)
+            .collect();
+
+        if !straddling.is_empty() {
+            return Some(Crossing::Pin(straddling));
+        }
+
+        return Some(
+            run.iter()
+                .skip(1)
+                .find(|span| span.lies_above(inside))
+                .map_or_else(
+                    || Crossing::Pin(run.iter().map(|span| span.index).collect()),
+                    |span| Crossing::Cut(span.index),
+                ),
+        );
+    }
+    None
 }
 
 fn seams_of(table: &Table, guard: Guard<'_>) -> Vec<Option<Seam>> {
@@ -550,7 +700,7 @@ fn run_order(
     names: &[&str],
     rule: Rule,
     grouped: bool,
-    walls: &[&str],
+    bounds: &Bounds<'_>,
     seams: &[Option<Seam>],
 ) -> Permutation {
     let mut order: Vec<usize> = (0..names.len()).collect();
@@ -561,16 +711,20 @@ fn run_order(
         let mut open = false;
 
         for (index, (name, item)) in table.iter().enumerate() {
-            if walls.contains(&name) {
+            let own = Placement::of(item);
+
+            if bounds.ends_run(name, own, placement) {
                 open = false;
                 continue;
             }
-            if Placement::of(item) != placement {
+            if own != placement {
                 continue;
             }
 
-            let starts =
-                !open || seams[index].is_some() || (grouped && opens_group(table, name, source));
+            let starts = !open
+                || seams[index].is_some()
+                || bounds.cuts.contains(&index)
+                || (grouped && opens_group(table, name, source));
 
             open = true;
             heads[index] = starts;
@@ -1775,7 +1929,7 @@ mod tests {
             &names,
             Rule::Version,
             true,
-            &[],
+            &Bounds::default(),
             &vec![None; names.len()],
         );
 
@@ -1799,6 +1953,68 @@ mod tests {
         assert_eq!(
             sorted(source, &style),
             "[dependencies]\na = \"1\"\n\n# heading\n\nmmm = \"2\"\nzzz = \"1\"\n"
+        );
+    }
+
+    #[test]
+    fn a_dotted_entry_keeps_its_detached_comment_above_its_attached_one() {
+        let source = concat!(
+            "[dependencies]\n",
+            "aaa = \"1\"\n",
+            "# detached\n",
+            "\n",
+            "# attached\n",
+            "zzz.features = []\n",
+            "zzz.version = \"1\"\n",
+        );
+        let style = style(|style| style.sort_dep_fields = true);
+
+        let once = format_toml(source, &style).expect("formats");
+        let twice = format_toml(&once, &style).expect("formats again");
+
+        assert_eq!(
+            once,
+            concat!(
+                "[dependencies]\n",
+                "aaa = \"1\"\n",
+                "# detached\n",
+                "\n",
+                "# attached\n",
+                "zzz.version = \"1\"\n",
+                "zzz.features = []\n",
+            )
+        );
+        assert_eq!(twice, once);
+    }
+
+    #[test]
+    fn a_table_whose_headers_straddle_a_group_keeps_its_place() {
+        let source = "[x.a]\n[dependencies]\n\n[dev-dependencies]\n[x.b]\n";
+        let style = style(|style| {
+            style.sort_tables = true;
+            style.sort_grouped = true;
+        });
+
+        assert_eq!(sorted(source, &style), source);
+    }
+
+    #[test]
+    fn a_table_split_by_a_region_keeps_its_place_and_the_rest_sorts() {
+        let source = "[x.b]\n[b]\n# fmt: off\n[a] # fmt: on\n[x.a]\n[c]\n[dependencies]\n";
+
+        assert_eq!(
+            sorted_past_a_region(source, &style(|style| style.sort_tables = true)),
+            "[x.b]\n[b]\n# fmt: off\n[a] # fmt: on\n[x.a]\n[dependencies]\n[c]\n"
+        );
+    }
+
+    #[test]
+    fn a_frozen_header_between_two_tables_splits_their_run() {
+        let source = "[t.w.a]\n[t.z]\n# fmt: off\n[t.w.b] # fmt: on\n[t.b]\n[t.a]\n";
+
+        assert_eq!(
+            sorted_past_a_region(source, &style(|style| style.sort_keys = true)),
+            "[t.w.a]\n[t.z]\n# fmt: off\n[t.w.b] # fmt: on\n[t.a]\n[t.b]\n"
         );
     }
 }

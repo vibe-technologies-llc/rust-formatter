@@ -100,9 +100,20 @@ Every rewrite consults the `Guard` so frozen regions stay untouched.
   `--sort-targets` leaves a receiving array of tables alone, all as the next pass would. A seam
   whose slot would not land on the opener's first line is demoted to a wall and the plan rerun
   (`plan`): header slots are refilled by position, so `header_receiver` compares ranks, and a body
-  opener may write no body line at all. Seams are never sought inside a dotted table: its reorder
-  puts the old first leaf's comment ahead of whatever the head slot anchored, which would split a
-  cover, so a covered leaf there stays a wall.
+  opener may write no body line at all. Seams are never sought inside a dotted table, so a covered
+  leaf there stays a wall.
+- A header run only converges if its slots stay between the runs and walls around it: the next pass
+  regroups entries by their first header, in position order. `crossing` checks each run's span
+  against every header position outside it (walls, pinned entries, other runs). An entry whose own
+  headers enclose such a position (`[x.a]` and `[x.b]` on both sides of a group boundary or a frozen
+  header) is pinned: a header-only wall, so it neither moves nor closes a body run. A position that
+  falls between two entries instead cuts the run there (`Bounds::cuts`, a forced head), so nothing
+  moves past a frozen table's later header either. `plan` reruns until no run crosses anything.
+- A dotted table's reorder moves the old first leaf's attached comment onto the new first leaf
+  before the slots are refilled, so the head slot's detached block lands above it, as written.
+- A dotted table inside braces shares its braces' comment check (`walk_value` threads it down): a
+  comment after a comma or on the braces' tail line belongs to no dotted entry's decor, yet
+  reordering the dotted keys would carry it to another key.
 - Comment detection (`decor_has_comment`, `inline_body_has_comment`, ...) lives once in
   `toml_scan`, shared by the sorter and the layout pass.
 - Style options live on `toml_style::TomlStyle`; cargo-aware orderings are `PACKAGE_ORDER`,
