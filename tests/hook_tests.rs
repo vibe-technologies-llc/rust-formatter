@@ -15,6 +15,9 @@ use tempfile::TempDir;
 /// test names it literally rather than reading it back off the source.
 const MARKER: &str = "# rust-formatter-hook:";
 const BACKUP: &str = "pre-commit.rust-formatter.bak";
+const LEGACY_NOTE: &str = "# Written by `rust-formatter hook install`; remove it with\n\
+                           # `rust-formatter hook uninstall`. Editing this file is fine, but the\n\
+                           # line above is how it is recognised and upgraded -- keep it.\n";
 const FOREIGN: &str = "#!/bin/sh\nexec cargo fmt --check\n";
 
 /// A repository with no template hooks, no user configuration and no identity
@@ -194,7 +197,13 @@ fn an_older_hook_is_upgraded_in_place() {
         .success();
 
     let current = fs::read_to_string(repo.hook()).unwrap();
-    let stale = current.replace("version=1", "version=0");
+    let note_start = current.find("# Written by").unwrap();
+    let note_end = current.find("set -eu").unwrap();
+    let mut stale = current.clone();
+
+    stale.replace_range(note_start..note_end, LEGACY_NOTE);
+
+    let stale = stale.replace("version=2", "version=1");
 
     fs::write(repo.hook(), &stale).unwrap();
 
@@ -518,4 +527,194 @@ fn the_checking_hook_aborts_the_commit() {
         unformatted,
         "a checking hook must not rewrite anything"
     );
+}
+
+const EDITED_LINE: &str = "echo reviewed by hand\n";
+
+fn plant_edited(repo: &Repo, check: bool) -> String {
+    let mut install = repo.formatter();
+
+    install.args(["hook", "install"]);
+    if check {
+        install.arg("--check");
+    }
+    install.assert().success();
+
+    let mut edited = fs::read_to_string(repo.hook()).unwrap();
+
+    edited.push_str(EDITED_LINE);
+    fs::write(repo.hook(), &edited).unwrap();
+    edited
+}
+
+#[test]
+fn install_refuses_an_edited_hook() {
+    let repo = repo!();
+    let edited = plant_edited(&repo, false);
+
+    let assert = repo
+        .formatter()
+        .args(["hook", "install"])
+        .assert()
+        .failure()
+        .code(2);
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
+
+    assert!(stderr.contains("edited"), "{stderr}");
+    assert!(stderr.contains("--force"), "{stderr}");
+    assert_eq!(fs::read_to_string(repo.hook()).unwrap(), edited);
+    assert!(!repo.path().join(".git/hooks").join(BACKUP).exists());
+}
+
+#[test]
+fn install_refuses_an_edited_hook_in_another_mode_too() {
+    let repo = repo!();
+    let edited = plant_edited(&repo, true);
+
+    repo.formatter()
+        .args(["hook", "install"])
+        .assert()
+        .failure()
+        .code(2);
+
+    assert_eq!(fs::read_to_string(repo.hook()).unwrap(), edited);
+}
+
+#[test]
+fn force_saves_an_edited_hook_before_replacing_it() {
+    let repo = repo!();
+    let edited = plant_edited(&repo, false);
+
+    repo.formatter()
+        .args(["hook", "install", "--force"])
+        .assert()
+        .success();
+
+    let backup = repo.path().join(".git/hooks").join(BACKUP);
+    let replaced = fs::read_to_string(repo.hook()).unwrap();
+
+    assert_eq!(fs::read_to_string(&backup).unwrap(), edited);
+    assert!(!replaced.contains(EDITED_LINE), "{replaced}");
+    assert!(replaced.contains(MARKER), "{replaced}");
+
+    repo.formatter()
+        .args(["hook", "uninstall"])
+        .assert()
+        .success();
+
+    assert_eq!(fs::read_to_string(repo.hook()).unwrap(), edited);
+}
+
+#[test]
+fn uninstall_leaves_an_edited_hook_alone() {
+    let repo = repo!();
+    let edited = plant_edited(&repo, false);
+
+    let assert = repo
+        .formatter()
+        .args(["hook", "uninstall"])
+        .assert()
+        .failure()
+        .code(2);
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
+
+    assert!(stderr.contains("edited"), "{stderr}");
+    assert_eq!(fs::read_to_string(repo.hook()).unwrap(), edited);
+}
+
+#[test]
+fn status_reports_an_edited_hook() {
+    let repo = repo!();
+
+    plant_edited(&repo, false);
+
+    let assert = repo
+        .formatter()
+        .args(["hook", "status"])
+        .assert()
+        .failure()
+        .code(1);
+    let said = String::from_utf8_lossy(&assert.get_output().stdout).into_owned();
+
+    assert!(said.contains("edited"), "{said}");
+}
+
+#[test]
+fn a_hook_installed_from_another_binary_path_is_still_ours() {
+    let repo = repo!();
+
+    repo.formatter()
+        .args(["hook", "install"])
+        .assert()
+        .success();
+
+    let moved = fs::read_to_string(repo.hook()).unwrap().replace(
+        &std::env::current_exe().unwrap().display().to_string(),
+        "/x",
+    );
+
+    fs::write(repo.hook(), &moved).unwrap();
+
+    let assert = repo.formatter().args(["hook", "status"]).assert();
+    let said = String::from_utf8_lossy(&assert.get_output().stdout).into_owned();
+
+    assert!(said.contains("installed by rust-formatter"), "{said}");
+    assert!(!said.contains("edited"), "{said}");
+}
+
+#[test]
+fn a_hooks_directory_outside_the_repository_is_announced() {
+    let repo = repo!();
+    let shared = tempfile::tempdir().unwrap();
+
+    repo.git(&[
+        "config",
+        "core.hooksPath",
+        &shared.path().display().to_string(),
+    ])
+    .unwrap();
+
+    let assert = repo
+        .formatter()
+        .args(["hook", "install"])
+        .assert()
+        .success();
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
+
+    assert!(stderr.starts_with("note: "), "{stderr}");
+    assert!(
+        stderr.contains(&shared.path().display().to_string()),
+        "{stderr}"
+    );
+    assert!(stderr.contains("shared by other repositories"), "{stderr}");
+    assert!(shared.path().join("pre-commit").is_file());
+}
+
+#[test]
+fn a_hooks_directory_inside_the_work_tree_is_announced_without_calling_it_shared() {
+    let repo = repo!();
+
+    repo.git(&["config", "core.hooksPath", "myhooks"]).unwrap();
+
+    let assert = repo
+        .formatter()
+        .args(["hook", "install"])
+        .assert()
+        .success();
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
+
+    assert!(stderr.starts_with("note: "), "{stderr}");
+    assert!(stderr.contains("myhooks"), "{stderr}");
+    assert!(!stderr.contains("shared"), "{stderr}");
+}
+
+#[test]
+fn the_default_hooks_directory_is_not_announced() {
+    let repo = repo!();
+
+    repo.formatter()
+        .args(["hook", "install"])
+        .assert()
+        .success()
+        .stderr("");
 }

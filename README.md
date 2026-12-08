@@ -273,20 +273,31 @@ non-mutating variant instead: it runs `--staged --check` and aborts the commit,
 leaving the fix to you.
 
 The hook is found through `git rev-parse --git-path hooks`, so `core.hooksPath`
-is honoured and a linked worktree gets the hooks the repository shares. It
-carries a marker line, which is what lets a re-install upgrade it in place and
-what stops `uninstall` from deleting a hook this tool did not write:
+is honoured and a linked worktree gets the hooks the repository shares. When
+that directory lies outside the repository's git directory, `install` prints a
+`note:` on stderr naming it, and says that other repositories share it when it is
+outside the work tree too (a global `core.hooksPath`); `.husky/_` and similar
+framework directories are inside the work tree and get the shorter note. It is
+a notice, not a refusal.
+
+The hook carries a marker line, which is what lets a re-install upgrade it in
+place and what stops `uninstall` from deleting a hook this tool did not write.
+A marked hook is only treated as ours while its bytes equal what this tool
+generates (for any mode, and for any earlier version of the script); once you
+add a line, it counts as edited:
 
 | State | `install` | `uninstall` | `status` |
 | --- | --- | --- | --- |
 | nothing installed | writes it | says so, exit `0` | exit `1` |
 | ours, current | leaves the bytes alone | removes it | exit `0` |
 | ours, older or other mode | upgrades in place | removes it | exit `0` |
+| ours, but edited | **refused**, exit `2` | **refused**, exit `2` | reports `edited`, exit `1` |
 | somebody else's | **refused**, exit `2` | **refused**, exit `2` | exit `1` |
 
-`--force` replaces a foreign hook, saving it as `pre-commit.rust-formatter.bak`
-first, and `uninstall` puts that back. A second `--force` over another foreign
-hook is refused rather than overwriting the only copy of the first.
+`--force` replaces a foreign or edited hook, saving it as
+`pre-commit.rust-formatter.bak` first, and `uninstall` puts that back. A second
+`--force` over another such hook is refused rather than overwriting the only
+copy of the first.
 
 The hook resolves `rust-formatter` on `PATH` and falls back to the absolute path
 it was installed from. If neither exists it fails the commit rather than passing

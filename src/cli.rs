@@ -1170,7 +1170,7 @@ enum HookAction {
         #[arg(long)]
         check: bool,
 
-        /// Replace a hook this tool did not write, saving the old one beside it.
+        /// Replace a hook this tool did not write, or one edited since, saving the old one beside it.
         #[arg(long)]
         force: bool,
     },
@@ -1321,6 +1321,8 @@ fn install(cwd: &Path, check: bool, force: bool) -> i32 {
     };
     let path = located.path.display();
 
+    announce_placement(&located);
+
     match outcome {
         Ok(hook::Installed::Unchanged) => {
             say!(
@@ -1352,6 +1354,12 @@ fn install(cwd: &Path, check: bool, force: bool) -> i32 {
              or re-run with --force, which saves the existing hook as {}.",
             hook::BACKUP
         )),
+        Err(hook::Refused::Edited) => fail(format!(
+            "{path} was installed by rust-formatter but has been edited since.\n\
+             Add your changes to a hook of your own, or re-run with --force, which saves\n\
+             the edited hook as {}.",
+            hook::BACKUP
+        )),
         Err(hook::Refused::Backup) => fail(format!(
             "{} already exists, and --force would overwrite it.\n\
              It is the only copy of a hook this tool moved aside before; move or\n\
@@ -1360,6 +1368,23 @@ fn install(cwd: &Path, check: bool, force: bool) -> i32 {
         )),
     }
     0
+}
+
+fn announce_placement(located: &hook::Located) {
+    let directory = located.directory.display();
+
+    match located.placement {
+        hook::Placement::GitDir => {}
+        hook::Placement::WorkTree => eprintln!(
+            "note: the hooks directory {directory} is outside this repository's git directory \
+             (core.hooksPath), so the hook is written there."
+        ),
+        hook::Placement::Shared => eprintln!(
+            "note: the hooks directory {directory} is outside this repository's git directory \
+             and its work tree. It is shared by other repositories that use the same \
+             core.hooksPath, and the hook runs for all of them."
+        ),
+    }
 }
 
 fn uninstall(cwd: &Path) -> i32 {
@@ -1376,6 +1401,9 @@ fn uninstall(cwd: &Path) -> i32 {
             say!("restored the hook saved as {}", hook::BACKUP);
         }
         Ok(hook::Uninstalled::Absent) => say!("no rust-formatter hook is installed at {path}"),
+        Err(hook::Refused::Edited) => fail(format!(
+            "{path} was installed by rust-formatter but has been edited since, so it was left alone."
+        )),
         Err(hook::Refused::Foreign | hook::Refused::Backup) => fail(format!(
             "{path} was not installed by rust-formatter, so it was left alone."
         )),
@@ -1401,6 +1429,13 @@ fn status(cwd: &Path) -> i32 {
                 mode.name()
             );
             0
+        }
+        hook::State::Edited { version, mode } => {
+            say!(
+                "pre-commit: installed by rust-formatter (version {version}, mode {}), but edited since",
+                mode.name()
+            );
+            1
         }
         hook::State::Absent => {
             say!("pre-commit: absent");

@@ -145,36 +145,34 @@ pub fn repository_root(cwd: &Path) -> Result<PathBuf> {
     Ok(simplify_path(root.canonicalize().unwrap_or(root)))
 }
 
-/// Where this repository keeps its hooks.
-///
-/// `rev-parse --git-path hooks` is the only spelling that answers for every
-/// layout at once: it honours `core.hooksPath`, and it resolves to the *common*
-/// git directory, so a linked worktree gets the hooks the whole repository
-/// shares rather than a directory of its own that git would never run. The path
-/// comes back relative to the directory git was asked in, so it is joined back
-/// onto it.
 pub fn hooks_dir(cwd: &Path) -> Result<PathBuf> {
-    let output = Git::inherited(cwd).run(&["rev-parse", "--git-path", "hooks"])?;
+    resolved_git_path(cwd, &["rev-parse", "--git-path", "hooks"])
+}
+
+pub fn common_git_dir(cwd: &Path) -> Result<PathBuf> {
+    resolved_git_path(cwd, &["rev-parse", "--git-common-dir"])
+}
+
+fn resolved_git_path(cwd: &Path, args: &[&str]) -> Result<PathBuf> {
+    let output = Git::inherited(cwd).run(args)?;
 
     if !output.status.success() {
         return Err(Error::NotAGitRepository(cwd.to_path_buf()));
     }
 
-    let Some(hooks) = decode_path(trim_ascii(&output.stdout)) else {
+    let Some(path) = decode_path(trim_ascii(&output.stdout)) else {
         return Err(Error::NotAGitRepository(cwd.to_path_buf()));
     };
 
-    if hooks.as_os_str().is_empty() {
+    if path.as_os_str().is_empty() {
         return Err(Error::NotAGitRepository(cwd.to_path_buf()));
     }
-    if hooks.is_absolute() {
-        return Ok(simplify_path(hooks));
+    if path.is_absolute() {
+        return Ok(simplify_path(path));
     }
-    // The hooks directory need not exist yet -- `core.hooksPath` can name one
-    // this call is about to create -- so only `cwd` is canonicalized and the
-    // `..` a subdirectory prints is resolved lexically.
+
     let base = cwd.canonicalize().map_err(|err| Error::io(cwd, err))?;
-    Ok(simplify_path(normalize_lexically(&base.join(hooks))))
+    Ok(simplify_path(normalize_lexically(&base.join(path))))
 }
 
 /// Re-add the formatted paths to the index they came from, so a pre-commit hook

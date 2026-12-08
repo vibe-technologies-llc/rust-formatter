@@ -50,6 +50,19 @@ paths:
   paths back in, because a file list bypasses gitignore; the cache makes untouched files hits. It
   ignores events for files the run itself just wrote (`lib::run_reporting`).
 - The hook (`hook.rs`) is a `sh` script that resolves `rust-formatter` on `PATH` first and falls
-  back to the absolute path it was installed from. It refuses to overwrite a hook it did not write.
+  back to the absolute path it was installed from, so a re-install picks up an upgraded binary. A
+  missing formatter fails the commit. The script is written through a temporary file in the hooks
+  directory with the executable bit set before the rename.
+- The hooks directory is `git rev-parse --git-path hooks` (honours `core.hooksPath`, resolves to the
+  common git directory for a linked worktree), joined onto the canonical working directory when git
+  prints it relative. `Located::placement` says whether it is inside the git directory, inside the
+  work tree only, or shared; `install` prints a notice for the last two and never refuses.
+- Ownership is the `# rust-formatter-hook:` marker prefix, which never changes, plus the bytes: a
+  marked file is `State::Ours` only when it equals `render(version, mode, fallback)` for the
+  version, mode and fallback path it records, otherwise `State::Edited`. `install` refuses a
+  foreign or edited hook, `--force` copies it to `BACKUP` (never over an existing one), and
+  `uninstall` leaves both alone and restores `BACKUP` after removing its own. Refusals are
+  `hook::Refused` values, not `Error` variants. When the script changes, raise `VERSION` and keep
+  rendering the old text for the old version, or every unedited old hook becomes `Edited`.
   `.pre-commit-hooks.yaml` puts its flags in `entry`, not `args`, so a user's `args` cannot drop
   `--staged`.
