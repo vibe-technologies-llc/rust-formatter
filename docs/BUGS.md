@@ -189,19 +189,6 @@ Wrong output, lost content, crashes and unsafe behaviour in code that ships. Fou
   - Fix: measure runs with `UnicodeWidthStr::width`, splitting around tabs.
   - Done when: an alignment test with an emoji presentation sequence lines up.
 
-## Rust passes
-
-- [builder] **The paragraph pass edits inside a `#[rustfmt::skip]` statement** (medium)
-  - Where: `src/rust_pass/paragraphs.rs:220-254` (`Planner`, `plan`), `:65-80` (`rewrite` applies
-    `breaks` without checking `protected`), `src/rust_pass/skip.rs:6-53` (no call, method-call,
-    assign, struct or return kinds). `src/rust_pass/attributes.rs:376-380` does it right.
-  - What goes wrong (reproduced): `#[rustfmt::skip]` on `xs.iter().for_each(|x| { let a = 1;
-    go(a); });` still gets a blank line inserted inside the closure.
-  - Fix: override `visit_stmt` in `Planner`. When `contains_skip(stmt)`, protect the span and do not
-    descend.
-  - Done when: skip fixtures cover a call, a method chain, `match`, `if`/`else`, a loop and a macro
-    statement with multi-statement bodies (TESTING.md).
-
 ## Runs, errors and panics
 
 - [architect] **A panic loses results or kills the run** (medium)

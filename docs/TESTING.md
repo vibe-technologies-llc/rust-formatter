@@ -34,21 +34,17 @@ of 2026-12-07 at `dd65393`. Missing regression tests for a specific bug live wit
   - Done when: run against the code at `dd65393`, the property test finds the comment-loss,
     re-bracing and region bugs from BUGS.md.
 
-- [architect] **The Rust passes have no fuzz or property layer, and the skip and comment oracles are
-  weak** (medium)
+- [architect] **The Rust passes have no fuzz or property layer, and the comment oracle is weak**
+  (medium)
   - Where: `fuzz/fuzz_targets/` (TOML only); `src/rust_pass/mod.rs:10-22`;
-    `tests/fixtures/rust/skip/` (every `#[rustfmt::skip]` is on a `const` or `fn` item);
-    `tests/support/rust_comments.rs:52-60`, `:95-106`, `:138-143`, `:411-451` (`item_end` stops
-    before `else`); `tests/support/snippets.rs:137-159`.
-  - What goes wrong: the paragraph pass editing inside a skipped statement is untested at every
-    layer. The comment fingerprint strips the `///`/`//!`/`//` marker and punctuation, so a doc
-    comment turned into a plain one passes.
-  - Fix: add skip fixtures on statements and expressions (call, method chain, `match`,
-    `if`/`else`, loop, macro) with multi-statement bodies; make `item_end` follow `else`; keep the
-    marker kind in the fingerprint; add a `rust_pass::apply` fuzz target and proptest with
-    idempotence, token-stream-equal-modulo-attribute-order and skip-region-identical oracles.
-  - Done when: the new layer finds the `#[rustfmt::skip]` paragraph bug in BUGS.md on the code at
-    `dd65393`.
+    `tests/support/rust_comments.rs:52-60`, `:95-106`, `:138-143`; `tests/support/snippets.rs:137-159`.
+  - What goes wrong: the post-pass is checked only by fixtures, so a statement shape no fixture
+    holds is untested. The comment fingerprint strips the `///`/`//!`/`//` marker and punctuation,
+    so a doc comment turned into a plain one passes.
+  - Fix: keep the marker kind in the fingerprint; add a `rust_pass::apply` fuzz target and proptest
+    with idempotence, token-stream-equal-modulo-attribute-order and skip-region-identical oracles.
+  - Done when: the new layer finds the `#[rustfmt::skip]` paragraph bug (fixed in `a12d8fe`) when
+    that fix is reverted.
 
 - [builder] **The fuzz harness hard-codes the preset count** (low)
   - Where: `fuzz/fuzz_targets/format_toml.rs:37` (`% 7`, `expect("seven presets")`),
