@@ -99,6 +99,47 @@ fn a_workspace_metadata_table_reaches_every_member() {
 }
 
 #[test]
+fn an_inline_metadata_table_is_read_like_a_standard_one() {
+    let temp = workspace(
+        "\n[workspace.metadata]\nrust-formatter = { toml-max-width = 80 }\n",
+        "\n[package.metadata]\nrust-formatter.sort-deps = true\n",
+    );
+    let rendered = settings(&temp.path().join("member"), &[]);
+
+    assert_eq!(value(&rendered, "toml-max-width").as_deref(), Some("80"));
+    assert_eq!(value(&rendered, "sort-deps").as_deref(), Some("true"));
+}
+
+#[test]
+fn an_empty_environment_variable_is_unset_and_a_bare_word_is_a_list() {
+    let temp = workspace("", "");
+    let home = tempdir().unwrap();
+
+    let assert = formatter()
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path())
+        .env("CARGO_HOME", home.path())
+        .env("RUST_FORMATTER_CACHE_DIR", cache_dir())
+        .env("RUST_FORMATTER_CACHE", "")
+        .env("RUST_FORMATTER_PRESET", "cargo")
+        .env("RUST_FORMATTER_EXCLUDE", "vendor/**")
+        .current_dir(temp.path().join("member"))
+        .args(["--print-settings", "--toml-only", "."])
+        .assert()
+        .success();
+    let rendered = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+
+    assert_eq!(value(&rendered, "cache"), None);
+    assert_eq!(
+        value(&rendered, "exclude").as_deref(),
+        Some(r#"["vendor/**"]"#)
+    );
+    assert_eq!(value(&rendered, "preset").as_deref(), Some(r#"["cargo"]"#));
+}
+
+#[test]
 fn a_package_table_layers_over_the_workspace_one() {
     let temp = workspace(
         "\n[workspace.metadata.rust-formatter]\ntoml-max-width = 80\nexclude = [\"vendor/**\"]\n",

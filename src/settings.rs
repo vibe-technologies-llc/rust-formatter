@@ -167,7 +167,9 @@ impl fmt::Display for ConfigValue {
                         f.write_str(", ")?;
                     }
                     match value {
-                        Self::String(text) => write!(f, "{text:?}")?,
+                        Self::String(text) => {
+                            write!(f, "{}", toml_edit::Value::from(text.as_str()))?;
+                        }
                         other => write!(f, "{other}")?,
                     }
                 }
@@ -282,7 +284,9 @@ macro_rules! settings {
                         let name = env_var(stringify!($field));
                         if let Some(raw) = env(&name) {
                             let raw = raw.to_string_lossy().into_owned();
-                            out.$field = Some(parse_env_value(&name, &raw)?);
+                            if !raw.trim().is_empty() {
+                                out.$field = Some(parse_env_value(&name, &raw)?);
+                            }
                         }
                     }
                 )*
@@ -521,13 +525,15 @@ fn is(value: Option<Toggle>, fallback: bool) -> bool {
     value.map_or(fallback, bool::from)
 }
 
-/// An environment variable's value, read as TOML and then as the bare string it
-/// looks like. `RUST_FORMATTER_EXCLUDE='["vendor"]'` is an array,
-/// `RUST_FORMATTER_EDITION=2024` is the string `2024` rather than the integer.
 pub fn env_message_format(env: EnvLookup<'_>) -> Option<MessageFormat> {
     let name = env_var("message_format");
     let raw = env(&name)?;
-    parse_env_value(&name, &raw.to_string_lossy()).ok()
+    let raw = raw.to_string_lossy();
+
+    if raw.trim().is_empty() {
+        return None;
+    }
+    parse_env_value(&name, &raw).ok()
 }
 
 fn parse_env_value<T: serde::de::DeserializeOwned>(name: &str, raw: &str) -> Result<T> {
@@ -538,8 +544,10 @@ fn parse_env_value<T: serde::de::DeserializeOwned>(name: &str, raw: &str) -> Res
 
     let trimmed = raw.trim();
     let quoted = toml_edit::Value::from(trimmed).to_string();
+    let listed = format!("[{trimmed}]");
+    let listed_quoted = format!("[{quoted}]");
 
-    for candidate in [trimmed.to_string(), quoted] {
+    for candidate in [trimmed.to_string(), quoted, listed, listed_quoted] {
         if let Ok(wrapped) = toml_edit::de::from_str::<Wrap<T>>(&format!("value = {candidate}")) {
             return Ok(wrapped.value);
         }
@@ -824,9 +832,10 @@ pub fn resolve(start: &Path, env: EnvLookup<'_>, cli: &SettingsCli) -> Result<Re
                 sources.push(layer.source);
             }
             Step::Environment(from_env) => {
+                sources.extend(from_env.env_sources());
+
                 let from_env = strip(from_env);
 
-                sources.extend(from_env.env_sources());
                 settings.merge_env(from_env, &mut provenance);
             }
         }
@@ -976,13 +985,13 @@ fn metadata_table(manifest: &Path, path: &[&str]) -> Result<Option<Settings>> {
     }
 
     let label = format!("[{}.{METADATA_KEY}]", path.join("."));
-    let Some(table) = item.as_table() else {
+    let Ok(table) = item.clone().into_table() else {
         return Err(Error::Config {
             path: manifest.to_path_buf(),
             message: format!("{label} is not a table"),
         });
     };
-    deserialize_table(manifest, &label, table).map(Some)
+    deserialize_table(manifest, &label, &table).map(Some)
 }
 
 /// The configuration file in force for `start`.
@@ -1366,6 +1375,179 @@ mod tests {
                 Source::Environment("RUST_FORMATTER_TOML_MAX_WIDTH".to_string()),
                 Source::Environment("RUST_FORMATTER_SORT_DEPS".to_string()),
             ]
+        );
+    }
+
+    #[test]
+    fn the_preset_variable_is_named_among_the_sources() {
+        let temp = tempdir().unwrap();
+        let map = env_from(&[("RUST_FORMATTER_PRESET", "cargo")]);
+
+        let resolved = resolve_in(temp.path(), &map, &SettingsCli::default());
+
+        assert!(
+            resolved
+                .sources
+                .contains(&Source::Environment("RUST_FORMATTER_PRESET".to_string())),
+            "{:?}",
+            resolved.sources
+        );
+        assert!(
+            resolved
+                .sources
+                .contains(&Source::Preset("cargo".to_string())),
+            "{:?}",
+            resolved.sources
+        );
+    }
+
+    #[test]
+    fn an_empty_environment_value_is_unset() {
+        let map = env_from(&[
+            ("RUST_FORMATTER_CACHE", ""),
+            ("RUST_FORMATTER_EXCLUDE", "  "),
+            ("RUST_FORMATTER_TOML_MAX_WIDTH", ""),
+            ("RUST_FORMATTER_PRESET", ""),
+            ("RUST_FORMATTER_MESSAGE_FORMAT", ""),
+        ]);
+        let found = Settings::from_env(&lookup(&map)).unwrap();
+
+        assert_eq!(found.cache, None);
+        assert_eq!(found.exclude, None);
+        assert_eq!(found.toml_max_width, None);
+        assert_eq!(found.preset, None);
+        assert_eq!(found.set_fields().len(), 0);
+        assert_eq!(env_message_format(&lookup(&map)), None);
+    }
+
+    #[test]
+    fn a_bare_word_is_a_list_of_one_for_a_list_setting() {
+        let map = env_from(&[
+            ("RUST_FORMATTER_PRESET", "cargo"),
+            ("RUST_FORMATTER_EXCLUDE", "vendor/**"),
+            ("RUST_FORMATTER_IGNORE_PATH", "generated"),
+            ("RUST_FORMATTER_UNSET_CONFIG", "max_width"),
+        ]);
+        let found = Settings::from_env(&lookup(&map)).unwrap();
+
+        assert_eq!(found.preset, Some(vec!["cargo".to_string()]));
+        assert_eq!(found.exclude, Some(vec!["vendor/**".to_string()]));
+        assert_eq!(found.ignore_path, Some(vec![PathBuf::from("generated")]));
+        assert_eq!(found.unset_config, Some(vec!["max_width".to_string()]));
+    }
+
+    #[test]
+    fn a_bare_word_for_a_scalar_setting_is_still_refused_when_it_does_not_fit() {
+        for (name, raw) in [
+            ("RUST_FORMATTER_TOML_MAX_WIDTH", "wide"),
+            ("RUST_FORMATTER_TOML_MAX_WIDTH", "-1"),
+            ("RUST_FORMATTER_TOML_MAX_WIDTH", "99999"),
+            ("RUST_FORMATTER_SORT_DEPS", "maybe"),
+        ] {
+            let map = env_from(&[(name, raw)]);
+            let err = Settings::from_env(&lookup(&map)).unwrap_err().to_string();
+
+            assert!(err.starts_with(&format!("${name}")), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_list_value_with_a_combining_mark_renders_as_valid_toml() {
+        let texts = ["cafe\u{301}/", "tab\there", "quote\"back\\slash", "plain"];
+        let list = ConfigValue::List(
+            texts
+                .iter()
+                .map(|text| ConfigValue::String((*text).to_string()))
+                .collect(),
+        );
+
+        let parsed = list.to_string().parse::<toml_edit::Value>().unwrap();
+        let entries: Vec<&str> = parsed
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry.as_str().unwrap())
+            .collect();
+
+        assert_eq!(entries, texts);
+    }
+
+    #[test]
+    fn inline_and_dotted_metadata_tables_load() {
+        let forms = [
+            "[workspace]\nmembers = []\n\n[workspace.metadata]\nrust-formatter = { sort-deps = true, toml-max-width = 80 }\n",
+            "[workspace]\nmembers = []\n\n[workspace.metadata]\nrust-formatter.sort-deps = true\nrust-formatter.toml-max-width = 80\n",
+            "[workspace]\nmembers = []\nmetadata = { rust-formatter = { sort-deps = true, toml-max-width = 80 } }\n",
+            "[workspace]\nmembers = []\n\n[workspace.metadata.rust-formatter]\nsort-deps = true\ntoml-max-width = 80\n",
+        ];
+
+        for manifest in forms {
+            let temp = tempdir().unwrap();
+
+            fs::write(temp.path().join("Cargo.toml"), manifest).unwrap();
+
+            let resolved = resolve_in(temp.path(), &env_from(&[]), &SettingsCli::default());
+
+            assert_eq!(
+                resolved.settings.sort_deps,
+                Some(Toggle(true)),
+                "{manifest}"
+            );
+            assert_eq!(resolved.settings.toml_max_width, Some(80), "{manifest}");
+            assert!(matches!(
+                resolved.provenance.source_of("sort_deps"),
+                Source::WorkspaceMetadata(_)
+            ));
+        }
+
+        let packages = [
+            "[package]\nname = \"x\"\nversion = \"0.1.0\"\n\n[package.metadata]\nrust-formatter = { sort-deps = true, toml-max-width = 80 }\n",
+            "[package]\nname = \"x\"\nversion = \"0.1.0\"\n\n[package.metadata]\nrust-formatter.sort-deps = true\nrust-formatter.toml-max-width = 80\n",
+            "[package]\nname = \"x\"\nversion = \"0.1.0\"\nmetadata.rust-formatter = { sort-deps = true, toml-max-width = 80 }\n",
+            "[package]\nname = \"x\"\nversion = \"0.1.0\"\nmetadata = { rust-formatter = { sort-deps = true, toml-max-width = 80 } }\n",
+        ];
+
+        for manifest in packages {
+            let temp = tempdir().unwrap();
+
+            fs::write(temp.path().join("Cargo.toml"), manifest).unwrap();
+
+            let resolved = resolve_in(temp.path(), &env_from(&[]), &SettingsCli::default());
+
+            assert_eq!(
+                resolved.settings.sort_deps,
+                Some(Toggle(true)),
+                "{manifest}"
+            );
+            assert_eq!(resolved.settings.toml_max_width, Some(80), "{manifest}");
+            assert!(matches!(
+                resolved.provenance.source_of("sort_deps"),
+                Source::PackageMetadata(_)
+            ));
+        }
+    }
+
+    #[test]
+    fn a_metadata_entry_that_is_not_a_table_is_refused() {
+        let temp = tempdir().unwrap();
+
+        fs::write(
+            temp.path().join("Cargo.toml"),
+            "[package]\nname = \"x\"\nversion = \"0.1.0\"\n\n[package.metadata]\nrust-formatter = 3\n",
+        )
+        .unwrap();
+
+        let err = resolve(
+            temp.path(),
+            &lookup(&env_from(&[])),
+            &SettingsCli::default(),
+        )
+        .unwrap_err()
+        .to_string();
+
+        assert!(
+            err.contains("[package.metadata.rust-formatter] is not a table"),
+            "{err}"
         );
     }
 

@@ -30,6 +30,9 @@ manifest's `[workspace.metadata.rust-formatter]`; the package manifest's
 - Keys are kebab-case with `deny_unknown_fields`; an unknown key is refused with a "did you mean"
   suggestion and the file it came from. Numeric ranges (`TOML_MAX_WIDTH`, ...) are checked for
   every layer, environment included.
+- An environment value is tried as TOML, then as a bare string, then as the one element of a list;
+  an empty or blank value is unset. Metadata tables are read whether written as a standard, an
+  inline or a dotted table.
 - What an invocation does is never configurable: `--check`, `--emit`, `--stdin`, `--range`,
   `--watch`, `--staged`, `--since`, `--files-from`, `--full-versions`, `--print-*`, paths and the
   trailing rustfmt args stay command-line only. `--watch` in particular, so a checked-in file

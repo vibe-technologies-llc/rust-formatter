@@ -110,7 +110,9 @@ max_width = 120
 ```
 
 Both tables are read: the workspace one from the workspace root's manifest, the
-package one from the nearest manifest above the path being formatted.
+package one from the nearest manifest above the path being formatted. The table
+may also be written as an inline table (`rust-formatter = { sort-deps = true }`
+under `[package.metadata]`) or with dotted keys, as cargo allows.
 
 Settings are resolved **once per run**, from the first `PATH` argument, else
 the directory of `--stdin-filepath`, else the current directory; a file argument
@@ -153,7 +155,10 @@ environment can still name one with `RUST_FORMATTER_PRESET`.
 
 A value is read as the type its own setting has, so `RUST_FORMATTER_EDITION=2024`
 is the string `2024` rather than the number, and a list is written as a TOML
-array:
+array. A bare word for a list setting is a list of one, so
+`RUST_FORMATTER_PRESET=cargo` and `RUST_FORMATTER_EXCLUDE=vendor` work. A variable
+that is set but empty is the same as one that is not set, so a CI variable that
+expands to nothing changes nothing:
 
 ```bash
 RUST_FORMATTER_SORT_DEPS=1
