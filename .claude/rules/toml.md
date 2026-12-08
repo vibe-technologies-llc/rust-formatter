@@ -87,13 +87,22 @@ Every rewrite consults the `Guard` so frozen regions stay untouched.
   block further down moves with its entry, since a boundary drawn by a blank line would vanish
   under `--toml-max-blank-lines 0` and break the fixed point.
 - An entry a directive froze is a wall: it ends a run and opens the next in both sequences, since
-  sorting past it would carry the region away from the lines it was written against. An entry that
-  is only touched in its leading prefix, where a region ends above a plain `key = value` line
-  (`Guard::seam`), is not a wall: it opens a run, and the prefix through the region's last line is
-  anchored to the run's head slot like a detached block. Sorting then moves that prefix to a
-  different key, so `sort_document` returns `Handoff`s and `Freeze::apply` moves the cover to the
-  key (or first dotted leaf) that now opens the run before the layout pass reads it. Headers and
-  dotted entries touched only this way are still walls.
+  sorting past it would carry the region away from the lines it was written against. An entry whose
+  only frozen text is the leading prefix of its first line, where a region ends above it, is a seam
+  (`Guard::seam`), not a wall. Its first line is the first leaf a body entry renders (through dotted
+  tables) or the lowest-positioned header a header entry writes; the path to it must pass through
+  nothing else frozen. A seam opens a run, and the prefix through the region's last line is anchored
+  to the run's head slot like a detached block. Sorting moves that slot to the first line of
+  whichever entry now opens the run, so `reorder` returns `Handoff`s (from the seam's line to the
+  receiver's, as key paths) and `walk` applies them through `GuardMut` before descending, so the
+  receiver's own subtree already sees the cover: a dotted receiver keeps its first leaf first (a
+  wall in its dotted table), a header receiver can hand it on again one level down, and
+  `--sort-targets` leaves a receiving array of tables alone, all as the next pass would. A seam
+  whose slot would not land on the opener's first line is demoted to a wall and the plan rerun
+  (`plan`): header slots are refilled by position, so `header_receiver` compares ranks, and a body
+  opener may write no body line at all. Seams are never sought inside a dotted table: its reorder
+  puts the old first leaf's comment ahead of whatever the head slot anchored, which would split a
+  cover, so a covered leaf there stays a wall.
 - Comment detection (`decor_has_comment`, `inline_body_has_comment`, ...) lives once in
   `toml_scan`, shared by the sorter and the layout pass.
 - Style options live on `toml_style::TomlStyle`; cargo-aware orderings are `PACKAGE_ORDER`,

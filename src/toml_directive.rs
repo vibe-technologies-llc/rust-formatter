@@ -201,9 +201,39 @@ impl Frozen {
         }
     }
 
-    fn release_prefix(&mut self) -> Option<Cover> {
-        self.touched = false;
-        self.prefix.take()
+    fn release(&mut self, line: &[Step]) -> Option<Cover> {
+        let ((name, _), _) = line.split_first()?;
+        let cover = Guard(Some(self)).node_at(line)?.prefix?;
+
+        self.children.remove(name);
+        Some(cover)
+    }
+
+    fn plant(&mut self, line: &[Step], cover: Cover) {
+        let mut node = self;
+
+        for (name, index) in line {
+            let nodes = node.children.entry(name.clone()).or_default();
+
+            if nodes.len() <= *index {
+                nodes.resize_with(index + 1, Self::untouched);
+            }
+            node = &mut nodes[*index];
+            node.touched = true;
+        }
+        node.prefix = Some(cover);
+    }
+
+    fn holds_only_a_prefix(&self) -> bool {
+        !self.own && !self.keyed && self.children.is_empty()
+    }
+
+    fn passes_through(&self, name: &str) -> bool {
+        !self.own
+            && !self.keyed
+            && self.prefix.is_none()
+            && self.children.len() == 1
+            && self.children.contains_key(name)
     }
 }
 
@@ -235,60 +265,56 @@ impl Freeze {
     pub(crate) fn trailing(&self) -> Option<Cover> {
         self.trailing
     }
-
-    pub(crate) fn apply(&mut self, handoffs: Vec<Handoff>) {
-        for handoff in handoffs {
-            let Some(parent) = handoff.parent(&mut self.root) else {
-                continue;
-            };
-            let Some(cover) = parent
-                .children
-                .get_mut(&handoff.from)
-                .and_then(|nodes| nodes.first_mut())
-                .and_then(Frozen::release_prefix)
-            else {
-                continue;
-            };
-
-            let mut node = Frozen::untouched();
-
-            node.prefix = Some(cover);
-            node.touched = true;
-            parent.children.insert(handoff.to, vec![node]);
-        }
-    }
 }
 
-/// A run's leading prefix, which a sort moved from the entry it was written
-/// above to the entry that now opens the run, so the freeze map has to follow.
+pub(crate) type Step = (Box<str>, usize);
+
 #[derive(Debug)]
 pub(crate) struct Handoff {
-    path: Vec<(Box<str>, usize)>,
-    from: Box<str>,
-    to: Box<str>,
+    from: Vec<Step>,
+    to: Vec<Step>,
 }
 
 impl Handoff {
-    pub(crate) fn new(path: &[(Box<str>, usize)], from: &str, to: &str) -> Self {
-        Self {
-            path: path.to_vec(),
-            from: Box::from(from),
-            to: Box::from(to),
-        }
-    }
-
-    fn parent<'a>(&self, root: &'a mut Frozen) -> Option<&'a mut Frozen> {
-        let mut node = root;
-
-        for (name, index) in &self.path {
-            node = node.children.get_mut(name)?.get_mut(*index)?;
-        }
-        Some(node)
+    pub(crate) fn new(from: Vec<Step>, to: Vec<Step>) -> Self {
+        Self { from, to }
     }
 }
 
-/// A borrowed position in a [`Freeze`], or nowhere at all — which is what every
-/// pass gets when the document carries no directives.
+#[derive(Default)]
+pub(crate) struct GuardMut<'a>(Option<&'a mut Frozen>);
+
+impl<'a> GuardMut<'a> {
+    pub(crate) fn of(freeze: Option<&'a mut Freeze>) -> Self {
+        Self(freeze.map(|freeze| &mut freeze.root))
+    }
+
+    pub(crate) fn guard(&self) -> Guard<'_> {
+        Guard(self.0.as_deref())
+    }
+
+    pub(crate) fn child(&mut self, key: &str, index: usize) -> GuardMut<'_> {
+        GuardMut(
+            self.0
+                .as_deref_mut()
+                .and_then(|node| node.children.get_mut(key))
+                .and_then(|nodes| nodes.get_mut(index)),
+        )
+    }
+
+    pub(crate) fn apply(&mut self, handoffs: Vec<Handoff>) {
+        let Some(node) = self.0.as_deref_mut() else {
+            return;
+        };
+
+        for handoff in handoffs {
+            if let Some(cover) = node.release(&handoff.from) {
+                node.plant(&handoff.to, cover);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Guard<'a>(Option<&'a Frozen>);
 
@@ -321,17 +347,39 @@ impl<'a> Guard<'a> {
         self.entry(key).iter().any(|node| node.touched)
     }
 
-    pub(crate) fn seam(self, key: &str) -> Option<usize> {
-        let [node] = self.entry(key) else {
-            return None;
-        };
+    pub(crate) fn seam(self, line: &[Step]) -> Option<usize> {
+        let node = self.node_at(line)?;
 
-        if node.own || node.keyed || !node.children.is_empty() {
+        if !node.holds_only_a_prefix() {
             return None;
         }
         node.prefix
             .filter(|cover| !cover.beyond)
             .map(|cover| cover.to)
+    }
+
+    fn node_at(self, line: &[Step]) -> Option<&'a Frozen> {
+        let mut node = self.0?;
+        let mut steps = line.iter().peekable();
+
+        while let Some((name, index)) = steps.next() {
+            let nodes = node.children.get(name)?;
+            let others_touched = nodes
+                .iter()
+                .enumerate()
+                .any(|(at, other)| at != *index && other.touched);
+
+            if others_touched {
+                return None;
+            }
+            node = nodes.get(*index)?;
+            if let Some((next, _)) = steps.peek()
+                && !node.passes_through(next)
+            {
+                return None;
+            }
+        }
+        (!line.is_empty()).then_some(node)
     }
 
     fn entry(self, key: &str) -> &'a [Frozen] {
@@ -589,5 +637,75 @@ mod tests {
         assert!(marker("taplo: fmt-off").is_some());
         assert_eq!(regions(&padded(MAX_MARKER - 14)).len(), 1);
         assert_eq!(regions(&padded(MAX_MARKER - 13)), Vec::<&str>::new());
+    }
+
+    fn line(steps: &[&str]) -> Vec<Step> {
+        steps.iter().map(|step| (Box::from(*step), 0)).collect()
+    }
+
+    fn seam_of(text: &str, steps: &[&str]) -> Option<usize> {
+        let doc = toml_edit::Document::parse(text).expect("parses");
+        let freeze = Freeze::build(doc.as_table(), doc.trailing(), &Regions::scan(text));
+
+        freeze.guard().seam(&line(steps))
+    }
+
+    #[test]
+    fn a_seam_is_a_first_line_holding_nothing_frozen_but_its_prefix() {
+        let closed = "# fmt: off\nm = 1\n# fmt: on\n";
+
+        assert_eq!(
+            seam_of(&format!("{closed}z.a = 1\nz.b = 2\n"), &["z", "a"]),
+            Some(10)
+        );
+        assert_eq!(seam_of(&format!("{closed}[z]\nq = 1\n"), &["z"]), Some(10));
+        assert_eq!(seam_of(&format!("{closed}z.a = 1\n"), &["z"]), None);
+        assert_eq!(
+            seam_of(&format!("{closed}z = 1 # fmt: off\n"), &["z"]),
+            None
+        );
+        assert_eq!(seam_of("# fmt: off\nz = 1\n", &["z"]), None);
+    }
+
+    #[test]
+    fn a_seam_below_a_second_frozen_line_is_no_seam() {
+        let text = concat!(
+            "# fmt: off\n",
+            "m = 1\n",
+            "# fmt: on\n",
+            "[z.a]\n",
+            "q = 1\n",
+            "[z.b]\n",
+            "# fmt: off\n",
+            "r   =   2\n",
+            "# fmt: on\n",
+        );
+
+        assert_eq!(seam_of(text, &["z", "a"]), None);
+    }
+
+    #[test]
+    fn a_handoff_moves_the_cover_to_the_receiving_line() {
+        let text = "# fmt: off\nm = 1\n# fmt: on\nz = 1\na.b = 2\n";
+        let doc = toml_edit::Document::parse(text).expect("parses");
+
+        let mut freeze = Freeze::build(doc.as_table(), doc.trailing(), &Regions::scan(text));
+
+        GuardMut::of(Some(&mut freeze)).apply(vec![Handoff::new(line(&["z"]), line(&["a", "b"]))]);
+
+        let guard = freeze.guard();
+
+        assert!(!guard.touched("z"));
+        assert!(guard.touched("a"));
+        assert!(!guard.key_frozen("a"));
+        assert_eq!(
+            guard
+                .child("a", 0)
+                .child("b", 0)
+                .prefix()
+                .map(|cover| cover.to),
+            Some(10)
+        );
+        assert_eq!(guard.seam(&line(&["a", "b"])), Some(10));
     }
 }

@@ -13,7 +13,7 @@ use toml_edit::{
 use crate::{
     semver::PartialVersion,
     toml_align,
-    toml_directive::{Cover, Freeze, Guard, Regions},
+    toml_directive::{Cover, Freeze, Guard, GuardMut, Regions},
     toml_lint::TomlIssue,
     toml_scan::{array_body_has_comment, inline_body_has_comment, key_has_comment, raw_to_str},
     toml_sort,
@@ -191,11 +191,12 @@ fn format_regions(
     .promote_sections(&mut doc, guard);
 
     if style.sorts() {
-        let handoffs = toml_sort::sort_document(doc.as_table_mut(), input, style, guard);
-
-        if let Some(freeze) = freeze.as_mut() {
-            freeze.apply(handoffs);
-        }
+        toml_sort::sort_document(
+            doc.as_table_mut(),
+            input,
+            style,
+            GuardMut::of(freeze.as_mut()),
+        );
     }
 
     let guard = Guard::of(freeze.as_ref());

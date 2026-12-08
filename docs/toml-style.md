@@ -557,7 +557,11 @@ knowing:
 - A frozen entry is a wall that [ordering](#ordering) never crosses. Entries
   before it and entries after it are still sorted, but none of them moves past
   it. The lines of a region that close above an entry, through its `# fmt: on`
-  marker, stay where they are while the entries below them are sorted.
+  marker, stay where they are while the entries below them are sorted, whether
+  that entry is a key, a dotted key or a table header. Whatever entry the sort
+  brings up under them keeps its first line in place: a dotted entry there keeps
+  its first key first, and an array of tables there is not reordered by
+  `--sort-targets`.
 - `--toml-inline-tables section` promotes nothing out of a table that a region
   reaches into. A promoted section is written after every body line of the table
   it came from, which for an unclosed region is between the markers.
