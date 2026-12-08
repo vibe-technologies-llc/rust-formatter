@@ -149,45 +149,22 @@ Wrong output, lost content, crashes and unsafe behaviour in code that ships. Fou
     `reconcile`, or document that the top-level key always wins.
   - Done when: both cross-layer cases are tested.
 
-- [builder] **Relative paths in `$CARGO_HOME/config.toml` resolve against `$CARGO_HOME`** (low)
-  - Where: `src/cargo_config.rs:56-58` (home layer base), `:93-96`.
-  - What goes wrong: cargo resolves config-relative paths against the parent of the directory that
-    holds the config, so `[http] cainfo = "certs/ca.pem"` in `~/.cargo/config.toml` means
-    `~/certs/ca.pem`. This tool looks in `~/.cargo/certs/ca.pem`.
-  - Fix: use `home.parent()` as the base for the home layer.
-  - Done when: a unit test with a relative `cainfo` in a temporary `CARGO_HOME` resolves like cargo.
-
-- [builder] **Cargo's config `include` is not followed** (low)
-  - Where: `src/cargo_config.rs:114-125`.
-  - What goes wrong: a proxy, offline flag or CA bundle set in an included file is ignored by
-    `--full-versions`.
-  - Fix: resolve `include` relative to the including file, with a depth limit, as lower-priority
-    layers. Otherwise document the limit.
-  - Done when: a test reads `[net] offline` from an included file.
-
-- [builder] **The toolchain pin search stops at the workspace root** (low)
-  - Where: `src/toolchain_file.rs:30-49`, `src/settings.rs:994-1010`.
-  - What goes wrong: in a monorepo with `/repo/rust-toolchain.toml` and a workspace at `/repo/rust/`,
-    cargo uses the pin and this tool does not.
-  - Fix: search for the pin up to the repository boundary; keep the workspace-root stop for
-    `rust-formatter.toml`.
-  - Done when: `--print-settings sub` shows the pin from above the workspace.
-
-- [builder] **Settings discovery climbs into shared parent directories** (low)
-  - Where: `src/settings.rs:994-1010`, `src/detector.rs:250-285`, `src/toolchain_file.rs:30-49`.
-  - What goes wrong: with no `.git` and no manifest, a `/tmp/rust-formatter.toml` or
-    `/tmp/rust-toolchain.toml` planted by another local user applies to anyone formatting
-    `/tmp/scratch`.
-  - Fix: without a repository or workspace boundary, stop at the start directory or at the first
-    directory the current user does not own.
-  - Done when: a test with a config in a non-repository parent ignores it.
-
 - [builder] **`--print-settings` names only the last layer for merged values** (low)
   - Where: `src/settings.rs:386-413`, `:1022-1062`, `src/cli.rs:1467-1475`.
   - What goes wrong: an `exclude` list built from workspace and package metadata reports
     "from: package metadata", and `--config ignore=["a"]` renders as a string, not an array.
   - Fix: record provenance per element or key, or label merged fields as such.
   - Done when: a test with a list set in two layers shows both.
+
+- [builder] **A stray manifest in a shared parent still supplies metadata settings** (low)
+  - Where: `src/detector.rs` `find_cargo_manifest`, `Boundary::project`.
+  - What goes wrong: settings discovery no longer climbs past the start directory without a
+    repository or workspace boundary, but the manifest search still does. A `/tmp/Cargo.toml`
+    planted by another local user becomes the project of `/tmp/scratch`, and its
+    `[package.metadata.rust-formatter]` applies.
+  - Fix: apply the same boundary to the manifest search when no `.git` is found (stop at the start
+    directory, or at a directory owned by another user).
+  - Done when: a test with a `Cargo.toml` in a non-repository parent does not pick it up.
 
 ## Dependency versions and the registry
 
