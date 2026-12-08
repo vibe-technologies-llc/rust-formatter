@@ -250,6 +250,30 @@ pub fn project_ancestors(start: &Path) -> Vec<&Path> {
     bounded_ancestors(start, &Boundary::project()).collect()
 }
 
+pub fn discovery_ancestors<'a>(
+    start: &'a Path,
+    workspace_root: Option<&Path>,
+    past_workspace: bool,
+) -> Vec<&'a Path> {
+    let mut ancestors = project_ancestors(start);
+
+    let in_repository = ancestors
+        .last()
+        .is_some_and(|dir| dir.join(".git").exists());
+    let workspace_end = workspace_root
+        .and_then(|root| ancestors.iter().position(|dir| *dir == root))
+        .map(|index| index + 1);
+
+    let end = if in_repository && (past_workspace || workspace_end.is_none()) {
+        ancestors.len()
+    } else {
+        workspace_end.unwrap_or(1)
+    };
+
+    ancestors.truncate(end);
+    ancestors
+}
+
 pub(crate) fn bounded_ancestors<'a, 'b>(
     start: &'a Path,
     boundary: &'b Boundary,

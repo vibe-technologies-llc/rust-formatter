@@ -37,6 +37,10 @@ manifest's `[workspace.metadata.rust-formatter]`; the package manifest's
   `--watch`, `--staged`, `--since`, `--files-from`, `--full-versions`, `--print-*`, paths and the
   trailing rustfmt args stay command-line only. `--watch` in particular, so a checked-in file
   cannot make `rust-formatter .` never exit.
+- Discovery of `rust-formatter.toml` and of the `rust-toolchain` pin goes through
+  `detector::discovery_ancestors`: the settings file stops at the workspace root, the pin goes past
+  it to the repository boundary, and with no repository both fall back to the workspace root, else
+  to the start directory alone, so a file in a shared parent (`/tmp`) is never picked up.
 - A flag conflict is checked on the resolved settings, so it is refused the same way whether typed
   or configured.
 

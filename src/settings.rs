@@ -994,28 +994,14 @@ fn metadata_table(manifest: &Path, path: &[&str]) -> Result<Option<Settings>> {
     deserialize_table(manifest, &label, &table).map(Some)
 }
 
-/// The configuration file in force for `start`.
-///
-/// The search stops at the workspace root when there is one, and otherwise at
-/// the repository boundary -- never at the filesystem root. A checkout has to be
-/// able to carry its own settings without inheriting whatever sits above the
-/// directory it happens to have been unpacked into.
 pub fn discover(start: &Path) -> Option<PathBuf> {
-    let stop =
+    let workspace =
         detector::find_cargo_manifest(start).map(|manifest| detector::workspace_root(&manifest));
 
-    for dir in detector::project_ancestors(start) {
-        for name in CONFIG_NAMES {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-        if stop.as_deref() == Some(dir) {
-            break;
-        }
-    }
-    None
+    detector::discovery_ancestors(start, workspace.as_deref(), false)
+        .into_iter()
+        .flat_map(|dir| CONFIG_NAMES.map(|name| dir.join(name)))
+        .find(|candidate| candidate.is_file())
 }
 
 fn read_file(path: &Path) -> Result<Layer> {
@@ -1741,6 +1727,53 @@ mod tests {
 
         assert_eq!(discover(&member), None);
         assert_eq!(discover(temp.path()), Some(outside));
+    }
+
+    #[test]
+    fn discovery_does_not_climb_into_a_parent_with_no_repository_or_workspace() {
+        let temp = tempdir().unwrap();
+        let scratch = temp.path().join("scratch");
+
+        fs::create_dir_all(&scratch).unwrap();
+        fs::write(
+            temp.path().join("rust-formatter.toml"),
+            "toml-max-width = 33\n",
+        )
+        .unwrap();
+
+        assert_eq!(discover(&scratch), None);
+        assert_eq!(
+            discover(temp.path()),
+            Some(temp.path().join("rust-formatter.toml"))
+        );
+    }
+
+    #[test]
+    fn discovery_climbs_to_the_repository_boundary_and_no_further() {
+        let temp = tempdir().unwrap();
+        let repository = temp.path().join("repository");
+        let nested = repository.join("a").join("b");
+
+        fs::create_dir_all(&nested).unwrap();
+        fs::create_dir(repository.join(".git")).unwrap();
+        fs::write(
+            temp.path().join("rust-formatter.toml"),
+            "toml-max-width = 33\n",
+        )
+        .unwrap();
+
+        assert_eq!(discover(&nested), None);
+
+        fs::write(
+            repository.join(".rust-formatter.toml"),
+            "toml-max-width = 44\n",
+        )
+        .unwrap();
+
+        assert_eq!(
+            discover(&nested),
+            Some(repository.join(".rust-formatter.toml"))
+        );
     }
 
     #[test]

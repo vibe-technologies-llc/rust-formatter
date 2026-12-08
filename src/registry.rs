@@ -123,6 +123,12 @@ impl RegistryOptions {
                     path.display()
                 )
             })
+            .chain(config.unincluded().iter().map(|path| {
+                format!(
+                    "warning: {} is included by a cargo config but could not be read; its settings were not applied",
+                    path.display()
+                )
+            }))
             .collect();
 
         let source = resolve_source(&config, cli.registry_url.as_deref(), env);
@@ -832,6 +838,39 @@ mod tests {
             Some("http://config.example:3128")
         );
         assert!(options.offline);
+    }
+
+    #[test]
+    fn offline_set_in_an_included_cargo_config_is_honoured_and_a_missing_include_is_reported() {
+        let temp = tempdir().unwrap();
+
+        write_config(temp.path(), "include = [\"shared.toml\", \"gone.toml\"]\n");
+        fs::write(
+            temp.path().join(".cargo").join("shared.toml"),
+            "[net]\noffline = true\n",
+        )
+        .unwrap();
+
+        let map = env_from(&[("HOME", temp.path().to_str().unwrap())]);
+        let options = RegistryOptions::resolve(
+            temp.path(),
+            &env_lookup(&map),
+            &RegistryCli {
+                registry_url: None,
+                offline: false,
+                concurrency: 1,
+            },
+        );
+
+        assert!(options.offline);
+        assert!(
+            options
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("gone.toml")),
+            "{:?}",
+            options.warnings
+        );
     }
 
     #[test]

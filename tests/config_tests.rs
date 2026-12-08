@@ -674,6 +674,77 @@ fn a_rust_toolchain_file_sets_the_toolchain() {
     assert!(rendered.contains("rust-toolchain.toml"), "{rendered}");
 }
 
+fn pinned_monorepo(repository: bool) -> (TempDir, std::path::PathBuf) {
+    let temp = tempdir().unwrap();
+    let rust = temp.path().join("rust");
+    let member = rust.join("sub");
+
+    fs::create_dir_all(member.join("src")).unwrap();
+    fs::write(
+        temp.path().join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"nightly-2026-06-01\"\n",
+    )
+    .unwrap();
+    fs::write(
+        rust.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"sub\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        member.join("Cargo.toml"),
+        "[package]\nname = \"sub\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::write(member.join("src").join("lib.rs"), "pub fn f() {}\n").unwrap();
+
+    if repository {
+        fs::create_dir(temp.path().join(".git")).unwrap();
+    }
+
+    (temp, member)
+}
+
+#[test]
+fn a_pin_above_the_workspace_is_read_inside_a_repository() {
+    let (_temp, member) = pinned_monorepo(true);
+
+    assert_eq!(
+        value(&settings(&member, &[]), "toolchain").as_deref(),
+        Some("\"nightly-2026-06-01\"")
+    );
+}
+
+#[test]
+fn a_pin_above_the_workspace_is_not_read_without_a_repository() {
+    let (_temp, member) = pinned_monorepo(false);
+
+    assert_eq!(value(&settings(&member, &[]), "toolchain"), None);
+}
+
+#[test]
+fn a_settings_file_in_a_shared_parent_directory_is_ignored() {
+    let temp = tempdir().unwrap();
+    let scratch = temp.path().join("scratch");
+
+    fs::create_dir_all(&scratch).unwrap();
+    fs::write(
+        temp.path().join("rust-formatter.toml"),
+        "toml-max-width = 33\n",
+    )
+    .unwrap();
+    fs::write(
+        temp.path().join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"nightly\"\n",
+    )
+    .unwrap();
+    fs::write(scratch.join("a.toml"), "a = 1\n").unwrap();
+
+    let rendered = settings(&scratch, &[]);
+
+    assert_eq!(value(&rendered, "toml-max-width"), None);
+    assert_eq!(value(&rendered, "toolchain"), None);
+}
+
 /// The legacy spelling is a bare channel name and is still what many
 /// repositories carry.
 #[test]

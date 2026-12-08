@@ -778,7 +778,9 @@ max_width = 120
 
 A `rust-formatter.toml` (or `.rust-formatter.toml`) works the same way and is
 discovered from the path being formatted upwards, stopping at the workspace root,
-or at the repository boundary when there is no workspace. `--config-file FILE`
+or at the repository boundary when there is no workspace, or at the formatted
+directory itself when there is neither. The `rust-toolchain.toml` pin is searched
+up to the repository boundary, past the workspace root. `--config-file FILE`
 names one directly. `--no-config` ignores every file source -- the
 `rust-toolchain.toml` pin, both metadata tables and a discovered file -- while
 `RUST_FORMATTER_*` still applies; it cannot be combined with `--config-file`.

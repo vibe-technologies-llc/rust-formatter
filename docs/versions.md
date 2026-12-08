@@ -256,6 +256,16 @@ above it, then `$CARGO_HOME`; a relative path is resolved against the working
 directory first. Where one directory holds both `config` and `config.toml`,
 only the extensionless `config` is read, which is the file cargo uses.
 
+A relative path in a config file, such as `http.cainfo`, resolves against the
+parent of the directory that holds the file, as in cargo: `certs/ca.pem` in
+`~/.cargo/config.toml` is `~/certs/ca.pem`. A top-level `include` is followed
+the way cargo documents it: paths are relative to the including file, must end
+in `.toml`, may be a string, an array of strings or an array of
+`{ path = "...", optional = true }` tables, and rank below the file that names
+them, later entries over earlier ones, to a depth of eight. An include that is
+missing (and not optional), not a `.toml` file or too deep is reported as a
+warning and skipped rather than stopping the run.
+
 | Setting | Config key | Environment | Default |
 | --- | --- | --- | --- |
 | Offline | `net.offline` | `CARGO_NET_OFFLINE` | off (`--offline` also sets it) |

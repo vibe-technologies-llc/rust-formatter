@@ -13,6 +13,7 @@ const CACHEDIR_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55"
 
 const LEGACY_CONFIG_NAME: &str = "config";
 const CONFIG_NAME: &str = "config.toml";
+const MAX_INCLUDE_DEPTH: usize = 8;
 
 pub type EnvLookup<'a> = &'a dyn Fn(&str) -> Option<OsString>;
 
@@ -20,20 +21,20 @@ pub fn process_env(key: &str) -> Option<OsString> {
     std::env::var_os(key)
 }
 
-/// One `.cargo/config.toml` that was read, with the directory a relative path in
-/// it resolves against -- the directory holding `.cargo`, not the process
-/// working directory.
 struct Layer {
     base: PathBuf,
     doc: toml_edit::DocumentMut,
 }
 
-/// The cargo configuration in force for a tree, as the merge of every layer
-/// cargo would read, nearest first. Lookups are per key path rather than per
-/// table, which is how cargo resolves a key defined in more than one layer.
 pub struct CargoConfig {
     layers: Vec<Layer>,
     unreadable: Vec<PathBuf>,
+    unincluded: Vec<PathBuf>,
+}
+
+struct Include {
+    path: PathBuf,
+    optional: bool,
 }
 
 impl CargoConfig {
@@ -44,17 +45,14 @@ impl CargoConfig {
 
     fn load_against(cwd: &Path, start: &Path, env: EnvLookup<'_>) -> Self {
         let start = normalize_lexically(&cwd.join(start));
-        let mut config = Self {
-            layers: Vec::new(),
-            unreadable: Vec::new(),
-        };
+        let mut config = Self::empty();
 
         for dir in start.ancestors() {
-            config.push_layer(&config_file_in(&dir.join(".cargo")), dir);
+            config.push_layer(&config_file_in(&dir.join(".cargo")), 0);
         }
 
         if let Some(home) = cargo_home(env) {
-            config.push_layer(&config_file_in(&home), &home);
+            config.push_layer(&config_file_in(&home), 0);
         }
 
         config
@@ -64,13 +62,16 @@ impl CargoConfig {
         Self {
             layers: Vec::new(),
             unreadable: Vec::new(),
+            unincluded: Vec::new(),
         }
     }
 
-    /// Configuration files that exist but did not parse. Cargo would refuse to
-    /// run at all; this tool keeps formatting, so the caller reports them.
     pub fn unreadable(&self) -> &[PathBuf] {
         &self.unreadable
+    }
+
+    pub fn unincluded(&self) -> &[PathBuf] {
+        &self.unincluded
     }
 
     pub fn get(&self, path: &[&str]) -> Option<&toml_edit::Item> {
@@ -89,13 +90,11 @@ impl CargoConfig {
         self.get(path)?.as_integer()?.try_into().ok()
     }
 
-    /// A path-valued key, resolved against the layer that defined it.
     pub fn path(&self, path: &[&str]) -> Option<PathBuf> {
         let (item, base) = self.get_with_base(path)?;
         Some(absolutize(Path::new(item.as_str()?), base))
     }
 
-    /// The keys of a table, taken from the nearest layer that defines it.
     pub fn table_keys(&self, path: &[&str]) -> Vec<String> {
         self.layers
             .iter()
@@ -111,18 +110,96 @@ impl CargoConfig {
         })
     }
 
-    fn push_layer(&mut self, file: &Path, base: &Path) {
+    fn push_layer(&mut self, file: &Path, depth: usize) {
         let Ok(source) = std::fs::read_to_string(file) else {
             return;
         };
-        match source.parse::<toml_edit::DocumentMut>() {
-            Ok(doc) => self.layers.push(Layer {
-                base: base.to_path_buf(),
-                doc,
-            }),
-            Err(_) => self.unreadable.push(file.to_path_buf()),
+        let Ok(doc) = source.parse::<toml_edit::DocumentMut>() else {
+            self.unreadable.push(file.to_path_buf());
+            return;
+        };
+        let includes = includes_of(&doc, file);
+
+        self.layers.push(Layer {
+            base: config_base(file),
+            doc,
+        });
+
+        for include in includes.iter().rev() {
+            if depth >= MAX_INCLUDE_DEPTH || !has_toml_extension(&include.path) {
+                self.unincluded.push(include.path.clone());
+            } else if include.path.is_file() {
+                self.push_layer(&include.path, depth + 1);
+            } else if !include.optional {
+                self.unincluded.push(include.path.clone());
+            }
         }
     }
+}
+
+fn config_base(file: &Path) -> PathBuf {
+    let directory = file.parent().unwrap_or(file);
+    directory.parent().unwrap_or(directory).to_path_buf()
+}
+
+fn has_toml_extension(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension == "toml")
+}
+
+fn includes_of(doc: &toml_edit::DocumentMut, file: &Path) -> Vec<Include> {
+    let directory = file.parent().unwrap_or(Path::new("."));
+    let resolve = |path: &str| normalize_lexically(&directory.join(path));
+
+    let Some(item) = doc.get("include") else {
+        return Vec::new();
+    };
+
+    if let Some(path) = item.as_str() {
+        return vec![Include {
+            path: resolve(path),
+            optional: false,
+        }];
+    }
+
+    if let Some(tables) = item.as_array_of_tables() {
+        return tables
+            .iter()
+            .filter_map(|table| include_from_table(table, &resolve))
+            .collect();
+    }
+
+    let Some(array) = item.as_array() else {
+        return Vec::new();
+    };
+
+    array
+        .iter()
+        .filter_map(|value| match value {
+            toml_edit::Value::String(path) => Some(Include {
+                path: resolve(path.value()),
+                optional: false,
+            }),
+            toml_edit::Value::InlineTable(table) => include_from_table(table, &resolve),
+            _ => None,
+        })
+        .collect()
+}
+
+fn include_from_table(
+    table: &dyn toml_edit::TableLike,
+    resolve: &dyn Fn(&str) -> PathBuf,
+) -> Option<Include> {
+    let path = table.get("path")?.as_str()?;
+    let optional = table
+        .get("optional")
+        .and_then(toml_edit::Item::as_bool)
+        .unwrap_or(false);
+
+    Some(Include {
+        path: resolve(path),
+        optional,
+    })
 }
 
 fn config_file_in(dir: &Path) -> PathBuf {
@@ -532,6 +609,192 @@ mod tests {
             config.path(&["http", "cainfo"]),
             Some(temp.path().join("roots.pem"))
         );
+    }
+
+    fn write_file(path: &Path, body: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+    }
+
+    #[test]
+    fn a_relative_path_in_the_cargo_home_config_resolves_against_its_parent() {
+        let temp = tempdir().unwrap();
+        let home = temp.path().join("cargo-home");
+
+        fs::create_dir_all(&home).unwrap();
+        fs::write(
+            home.join("config.toml"),
+            "[http]\ncainfo = \"certs/ca.pem\"\n",
+        )
+        .unwrap();
+
+        let project = temp.path().join("project");
+
+        fs::create_dir_all(&project).unwrap();
+
+        let map = env_from(&[("CARGO_HOME", home.to_str().unwrap())]);
+
+        let config = CargoConfig::load(&project, &lookup(&map));
+
+        assert_eq!(
+            config.path(&["http", "cainfo"]),
+            Some(temp.path().join("certs").join("ca.pem"))
+        );
+    }
+
+    #[test]
+    fn a_value_from_an_included_file_is_read() {
+        let temp = tempdir().unwrap();
+
+        write_config(
+            temp.path(),
+            "config.toml",
+            "include = \"shared.toml\"\n[http]\ntimeout = 4\n",
+        );
+        write_file(
+            &temp.path().join(".cargo").join("shared.toml"),
+            "[net]\noffline = true\n",
+        );
+
+        let map = env_from(&[]);
+
+        let config = CargoConfig::load(temp.path(), &lookup(&map));
+
+        assert_eq!(config.bool(&["net", "offline"]), Some(true));
+        assert_eq!(config.u64(&["http", "timeout"]), Some(4));
+        assert_eq!(config.unincluded(), [] as [PathBuf; 0]);
+    }
+
+    #[test]
+    fn the_including_file_outranks_what_it_includes_and_later_includes_outrank_earlier() {
+        let temp = tempdir().unwrap();
+        let cargo = temp.path().join(".cargo");
+
+        write_config(
+            temp.path(),
+            "config.toml",
+            "include = [\"first.toml\", { path = \"second.toml\" }]\n[http]\ntimeout = 1\n",
+        );
+        write_file(
+            &cargo.join("first.toml"),
+            "[http]\ntimeout = 2\nproxy = \"http://first:1\"\n[net]\nretry = 2\n",
+        );
+        write_file(
+            &cargo.join("second.toml"),
+            "[http]\ntimeout = 3\nproxy = \"http://second:1\"\n",
+        );
+
+        let map = env_from(&[]);
+
+        let config = CargoConfig::load(temp.path(), &lookup(&map));
+
+        assert_eq!(config.u64(&["http", "timeout"]), Some(1));
+        assert_eq!(config.str(&["http", "proxy"]), Some("http://second:1"));
+        assert_eq!(config.u64(&["net", "retry"]), Some(2));
+    }
+
+    #[test]
+    fn an_included_file_outranks_a_config_further_up() {
+        let temp = tempdir().unwrap();
+        let nested = temp.path().join("nested");
+
+        fs::create_dir_all(&nested).unwrap();
+        write_config(temp.path(), "config.toml", "[net]\nretry = 1\n");
+        write_config(
+            &nested,
+            "config.toml",
+            "include = [{ path = \"extra.toml\", optional = true }]\n",
+        );
+        write_file(
+            &nested.join(".cargo").join("extra.toml"),
+            "[net]\nretry = 7\n",
+        );
+
+        let map = env_from(&[]);
+
+        let config = CargoConfig::load(&nested, &lookup(&map));
+
+        assert_eq!(config.u64(&["net", "retry"]), Some(7));
+    }
+
+    #[test]
+    fn an_include_resolves_against_the_including_file_and_nests() {
+        let temp = tempdir().unwrap();
+        let cargo = temp.path().join(".cargo");
+
+        write_config(
+            temp.path(),
+            "config.toml",
+            "include = \"conf/outer.toml\"\n",
+        );
+        write_file(
+            &cargo.join("conf").join("outer.toml"),
+            "include = \"inner.toml\"\n",
+        );
+        write_file(
+            &cargo.join("conf").join("inner.toml"),
+            "[net]\noffline = true\n[http]\ncainfo = \"ca.pem\"\n",
+        );
+
+        let map = env_from(&[]);
+
+        let config = CargoConfig::load(temp.path(), &lookup(&map));
+
+        assert_eq!(config.bool(&["net", "offline"]), Some(true));
+        assert_eq!(config.path(&["http", "cainfo"]), Some(cargo.join("ca.pem")));
+    }
+
+    #[test]
+    fn a_missing_include_is_noted_unless_it_is_optional() {
+        let temp = tempdir().unwrap();
+
+        write_config(
+            temp.path(),
+            "config.toml",
+            "include = [\"gone.toml\", { path = \"later.toml\", optional = true }, \"notes.txt\"]\n\
+             [net]\noffline = true\n",
+        );
+        write_file(&temp.path().join(".cargo").join("notes.txt"), "x\n");
+
+        let map = env_from(&[]);
+
+        let config = CargoConfig::load(temp.path(), &lookup(&map));
+
+        assert_eq!(config.bool(&["net", "offline"]), Some(true));
+        assert_eq!(config.unincluded().len(), 2);
+        assert!(
+            config
+                .unincluded()
+                .iter()
+                .any(|path| path.ends_with("gone.toml"))
+        );
+        assert!(
+            config
+                .unincluded()
+                .iter()
+                .any(|path| path.ends_with("notes.txt"))
+        );
+        assert_eq!(config.unreadable(), [] as [PathBuf; 0]);
+    }
+
+    #[test]
+    fn a_cycle_of_includes_ends_at_the_depth_limit() {
+        let temp = tempdir().unwrap();
+        let cargo = temp.path().join(".cargo");
+
+        write_config(temp.path(), "config.toml", "include = \"a.toml\"\n");
+        write_file(
+            &cargo.join("a.toml"),
+            "include = \"b.toml\"\n[net]\nretry = 3\n",
+        );
+        write_file(&cargo.join("b.toml"), "include = \"a.toml\"\n");
+
+        let map = env_from(&[]);
+
+        let config = CargoConfig::load(temp.path(), &lookup(&map));
+
+        assert_eq!(config.u64(&["net", "retry"]), Some(3));
+        assert_eq!(config.unincluded().len(), 1);
     }
 
     #[test]

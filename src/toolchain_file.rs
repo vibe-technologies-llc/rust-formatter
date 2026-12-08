@@ -1,56 +1,30 @@
-//! The `rust-toolchain.toml` a repository pins its compiler with.
-//!
-//! rustup and cargo both read it, so a checkout that carries one has already
-//! said which toolchain its tooling should use. Reading it here makes that
-//! answer reach rustfmt as well, which is the difference between a pinned
-//! repository formatting reproducibly and formatting with whatever nightly the
-//! machine happens to have.
-
 use std::path::{Path, PathBuf};
 
 use crate::detector;
 
-/// Both spellings rustup accepts, nearest first. The bare name is the legacy
-/// file, whose whole contents may be a channel rather than TOML.
 const NAMES: [&str; 2] = ["rust-toolchain.toml", "rust-toolchain"];
 
-/// The channel a repository pins, and the file that pinned it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pin {
     pub channel: String,
     pub path: PathBuf,
 }
 
-/// The pin in force for `start`.
-///
-/// The search stops where the settings file search stops -- at the workspace
-/// root, else at the repository boundary -- rather than at the filesystem root
-/// rustup would walk to. A checkout must not inherit the toolchain of whatever
-/// directory it happens to have been unpacked into.
 pub fn discover(start: &Path) -> Option<Pin> {
-    let stop =
+    let workspace =
         detector::find_cargo_manifest(start).map(|manifest| detector::workspace_root(&manifest));
 
-    for dir in detector::project_ancestors(start) {
-        for name in NAMES {
-            let candidate = dir.join(name);
-            if let Some(channel) = read(&candidate) {
-                return Some(Pin {
-                    channel,
-                    path: candidate,
-                });
-            }
-        }
-        if stop.as_deref() == Some(dir) {
-            break;
-        }
-    }
-    None
+    detector::discovery_ancestors(start, workspace.as_deref(), true)
+        .into_iter()
+        .flat_map(|dir| NAMES.map(|name| dir.join(name)))
+        .find_map(|candidate| {
+            read(&candidate).map(|channel| Pin {
+                channel,
+                path: candidate,
+            })
+        })
 }
 
-/// A file that does not parse, names no channel, or names a `path` toolchain
-/// contributes nothing: rustup would report it, and a formatter that refused to
-/// run over it would be reporting someone else's problem.
 fn read(path: &Path) -> Option<String> {
     let source = std::fs::read_to_string(path).ok()?;
     let trimmed = source.trim();
@@ -113,8 +87,6 @@ mod tests {
         assert_eq!(found.path, temp.path().join("rust-toolchain.toml"));
     }
 
-    /// The file predates the TOML one and is still what many repositories
-    /// carry, so a bare channel has to be understood as one.
     #[test]
     fn a_legacy_file_is_a_bare_channel_name() {
         let temp = tempfile::tempdir().unwrap();
@@ -138,8 +110,6 @@ mod tests {
         assert_eq!(discover(temp.path()).unwrap().channel, "beta");
     }
 
-    /// rustup reports its own malformed file; a formatter that refused to run
-    /// over one would be reporting someone else's problem twice.
     #[test]
     fn a_file_with_no_channel_contributes_nothing() {
         let temp = tempfile::tempdir().unwrap();
@@ -178,12 +148,27 @@ mod tests {
         assert!(discover(temp.path()).is_none());
     }
 
+    fn workspace_in(dir: &Path) -> PathBuf {
+        let member = dir.join("member");
+
+        fs::create_dir_all(&member).unwrap();
+        at(dir, "Cargo.toml", "[workspace]\nmembers = [\"member\"]\n");
+        at(
+            &member,
+            "Cargo.toml",
+            "[package]\nname = \"member\"\nversion = \"0.1.0\"\n",
+        );
+
+        member
+    }
+
     #[test]
-    fn a_file_above_the_start_is_found() {
+    fn a_file_above_the_start_is_found_inside_a_repository() {
         let temp = tempfile::tempdir().unwrap();
         let nested = temp.path().join("crates").join("member");
 
         fs::create_dir_all(&nested).unwrap();
+        fs::create_dir(temp.path().join(".git")).unwrap();
         at(
             temp.path(),
             "rust-toolchain.toml",
@@ -191,5 +176,79 @@ mod tests {
         );
 
         assert_eq!(discover(&nested).unwrap().channel, "nightly");
+    }
+
+    #[test]
+    fn a_file_in_a_parent_with_no_repository_or_workspace_is_not_read() {
+        let temp = tempfile::tempdir().unwrap();
+        let scratch = temp.path().join("scratch");
+
+        fs::create_dir_all(&scratch).unwrap();
+        at(
+            temp.path(),
+            "rust-toolchain.toml",
+            "[toolchain]\nchannel = \"nightly\"\n",
+        );
+
+        assert!(discover(&scratch).is_none());
+        assert_eq!(discover(temp.path()).unwrap().channel, "nightly");
+    }
+
+    #[test]
+    fn a_pin_above_the_workspace_is_found_inside_a_repository() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().join("rust");
+
+        fs::create_dir_all(&workspace).unwrap();
+        fs::create_dir(temp.path().join(".git")).unwrap();
+        at(
+            temp.path(),
+            "rust-toolchain.toml",
+            "[toolchain]\nchannel = \"nightly\"\n",
+        );
+
+        let member = workspace_in(&workspace);
+
+        assert_eq!(discover(&member).unwrap().channel, "nightly");
+    }
+
+    #[test]
+    fn a_pin_above_the_workspace_is_not_read_without_a_repository() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().join("rust");
+
+        fs::create_dir_all(&workspace).unwrap();
+        at(
+            temp.path(),
+            "rust-toolchain.toml",
+            "[toolchain]\nchannel = \"nightly\"\n",
+        );
+
+        let member = workspace_in(&workspace);
+
+        assert!(discover(&member).is_none());
+
+        at(
+            &workspace,
+            "rust-toolchain.toml",
+            "[toolchain]\nchannel = \"beta\"\n",
+        );
+
+        assert_eq!(discover(&member).unwrap().channel, "beta");
+    }
+
+    #[test]
+    fn the_search_stops_at_the_repository_boundary() {
+        let temp = tempfile::tempdir().unwrap();
+        let repository = temp.path().join("repository");
+
+        fs::create_dir_all(repository.join(".git")).unwrap();
+        at(
+            temp.path(),
+            "rust-toolchain.toml",
+            "[toolchain]\nchannel = \"nightly\"\n",
+        );
+
+        assert!(discover(&repository).is_none());
     }
 }

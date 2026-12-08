@@ -77,9 +77,12 @@ says so once:
 toolchain = "nightly"
 ```
 
-The search stops where the settings-file search stops -- at the workspace root,
-else at the repository boundary -- rather than at the filesystem root rustup
-would walk to.
+The search goes up to the repository boundary, so a pin at the root of a
+monorepo reaches a workspace in one of its subdirectories, as it does for
+rustup. Without a repository it stops at the workspace root, and without that
+too at the directory being formatted: it never walks on to the filesystem root
+rustup would reach, where a file in a shared directory such as `/tmp` would
+apply to everyone below it.
 
 A toolchain chosen for this one invocation outranks the pin, as it does in
 rustup: `cargo +nightly rust-formatter` in a repository pinned to `stable` runs
@@ -130,7 +133,9 @@ read — one run has one set of settings.
 `rust-formatter.toml`, or `.rust-formatter.toml`, searched from the path being
 formatted upwards. The search stops at the workspace root when there is one, and
 otherwise at the repository boundary, so a checkout never inherits a file from
-outside the project it belongs to.
+outside the project it belongs to. With neither a workspace nor a repository it
+reads the directory being formatted alone, so a file planted in a shared parent
+such as `/tmp` is never picked up.
 
 ```toml rf:fixed-point
 # rust-formatter.toml
