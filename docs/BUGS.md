@@ -31,22 +31,6 @@ Wrong output, lost content, crashes and unsafe behaviour in code that ships. Fou
   - Done when: `sorting_around_a_region_is_a_fixed_point_with_a_table_split_by_it` passes
     un-ignored and its carve-out is deleted.
 
-- [builder] **Section promotion collapses a single-key table under a dotted group only on the
-  second pass** (low)
-  - Where: `src/toml_fmt.rs` (promotion, then collapse).
-  - What goes wrong: `[a]\na = { aaaa..(30) = "x..(50)", b.y = 1, b.c = { d = true } }` under
-    `--toml-inline-tables section` needs two passes.
-  - Done when: `promotion_collapses_a_single_key_table_under_a_dotted_group_in_one_pass` passes
-    un-ignored and its carve-out is deleted.
-
-- [builder] **Section promotion of braces that interleave dotted keys leaves a line unindented**
-  (low)
-  - Where: `src/toml_fmt.rs` (promotion with `--toml-indent-entries` / `--toml-indent-tables`).
-  - What goes wrong: `[a]\na = { b.a = 1, c.a = "x..(74)", b.c = 2 }` leaves the regrouped line
-    unindented until the second pass.
-  - Done when: `promotion_indents_a_regrouped_dotted_line_in_one_pass` passes un-ignored and its
-    carve-out is deleted.
-
 - [builder] **A header or dotted entry just after a `# fmt: on` still walls off its run** (low)
   - Where: `src/toml_sort.rs` (`Guard::seam` counts only plain `key = value` entries in an
     all-plain run).
