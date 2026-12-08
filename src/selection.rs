@@ -231,6 +231,10 @@ impl Filter {
         self.overrides.clone()
     }
 
+    pub fn overrides_decide(&self, path: &Path, is_dir: bool) -> bool {
+        !self.overrides.matched(path, is_dir).is_none()
+    }
+
     pub fn allows_dir(&self, path: &Path) -> bool {
         !self.overrides.matched(path, true).is_ignore()
     }
@@ -271,7 +275,6 @@ pub struct Plan {
     pub(crate) workspaces: MetadataCache,
 }
 
-/// Turn the paths and file-list sources the user gave into concrete targets.
 pub fn resolve(
     paths: &[PathBuf],
     source: &FileSource,
@@ -322,20 +325,26 @@ pub fn resolve(
         FileSource::Paths => unreachable!("handled above"),
     };
 
+    let named = canonical_paths(paths)?;
+    let mut listed_scope = detector::ListScope::new(&root, selector)?;
+
+    warnings.extend(listed_scope.take_warnings());
     warnings.sort_unstable();
     warnings.dedup();
 
-    let scope = canonical_paths(paths)?;
-    let filter = selector.filter_for(&root)?;
     let mut rust_files = Vec::new();
     let mut toml_files = Vec::new();
     let mut errors = Vec::new();
 
     for path in listed {
-        if !scope.is_empty() && !scope.iter().any(|allowed| path.starts_with(allowed)) {
+        if !named.is_empty() && !named.iter().any(|allowed| path.starts_with(allowed)) {
             continue;
         }
         if path.is_dir() {
+            if !listed_scope.admits_dir(&path, &named) {
+                continue;
+            }
+
             let walk = detector::collect(&path, selector, selector.languages(), &[], true)?;
 
             rust_files.extend(walk.rust_files);
@@ -344,7 +353,7 @@ pub fn resolve(
             warnings.extend(walk.warnings);
             continue;
         }
-        match filter.classify(&path) {
+        match listed_scope.classify(&path, &named) {
             Some(Kind::Rust) => rust_files.push(path),
             Some(Kind::Toml) => toml_files.push(path),
             None => {}

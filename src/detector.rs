@@ -8,7 +8,10 @@ use std::{
 };
 
 use globset::GlobBuilder;
-use ignore::{DirEntry, ParallelVisitor, ParallelVisitorBuilder, WalkBuilder, WalkState};
+use ignore::{
+    DirEntry, ParallelVisitor, ParallelVisitorBuilder, WalkBuilder, WalkState,
+    gitignore::{Gitignore, GitignoreBuilder},
+};
 
 use crate::{
     cargo_config,
@@ -761,10 +764,6 @@ impl Walk {
     }
 }
 
-/// Walk `root` and gather the files that survive `selector`, further narrowed to
-/// `wanted`. `apply_depth` is false for the internal per-package walks: a
-/// `--max-depth` typed against the tree the user named must not be re-measured
-/// from a directory they never mentioned.
 pub fn collect(
     root: &Path,
     selector: &Selector,
@@ -776,16 +775,7 @@ pub fn collect(
     let overrides = filter.overrides();
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let build = cargo_config::target_dir(root, &cwd, &cargo_config::process_env);
-    let warnings = build
-        .unreadable
-        .iter()
-        .map(|path| {
-            format!(
-                "warning: {} did not parse; the build directory it names was not pruned",
-                path.display()
-            )
-        })
-        .collect();
+    let warnings = unpruned_build_dirs(&build.unreadable);
 
     let scope = WalkScope {
         root: root.to_path_buf(),
@@ -834,7 +824,7 @@ pub fn collect(
     let mut errors = failures
         .into_inner()
         .unwrap_or_else(PoisonError::into_inner);
-    // Threads fail independently, so sorting is what makes the report stable.
+
     errors.sort_by_key(ToString::to_string);
     errors.dedup_by_key(|err| err.to_string());
 
@@ -849,8 +839,6 @@ pub fn collect(
         toml_files.extend(toml);
     }
 
-    // `WalkBuilder::sort_by_file_path` is ignored by `build_parallel`, so this
-    // is the only thing making the result deterministic.
     rust_files.sort_unstable();
     rust_files.dedup();
     toml_files.sort_unstable();
@@ -861,6 +849,177 @@ pub fn collect(
         errors,
         warnings,
     })
+}
+
+fn unpruned_build_dirs(unreadable: &[PathBuf]) -> Vec<String> {
+    unreadable
+        .iter()
+        .map(|path| {
+            format!(
+                "warning: {} did not parse; the build directory it names was not pruned",
+                path.display()
+            )
+        })
+        .collect()
+}
+
+fn explicit_ignores(paths: &[PathBuf], cwd: &Path) -> Result<Vec<Gitignore>> {
+    paths
+        .iter()
+        .map(|path| {
+            let mut builder = GitignoreBuilder::new(cwd);
+
+            if let Some(err) = builder.add(path) {
+                return Err(Error::io(path, io::Error::other(err.to_string())));
+            }
+            builder
+                .build()
+                .map_err(|err| Error::io(path, io::Error::other(err.to_string())))
+        })
+        .collect()
+}
+
+pub struct ListScope {
+    root: PathBuf,
+    filter: Filter,
+    build_dirs: Vec<PathBuf>,
+    ignores: Vec<Gitignore>,
+    hidden: bool,
+    max_depth: Option<usize>,
+    pruned: HashMap<PathBuf, bool>,
+    warnings: Vec<String>,
+}
+
+impl ListScope {
+    pub fn new(root: &Path, selector: &Selector) -> Result<Self> {
+        let root = root
+            .canonicalize()
+            .map_or_else(|_| root.to_path_buf(), simplify_path);
+        let cwd = std::env::current_dir().unwrap_or_else(|_| root.clone());
+        let ignore_root = cwd
+            .canonicalize()
+            .map_or_else(|_| cwd.clone(), simplify_path);
+
+        let build = cargo_config::target_dir(&root, &cwd, &cargo_config::process_env);
+
+        Ok(Self {
+            filter: selector.filter_for(&root)?,
+            build_dirs: build.path.into_iter().collect(),
+            ignores: explicit_ignores(selector.ignore_paths(), &ignore_root)?,
+            hidden: selector.hidden(),
+            max_depth: selector.max_depth(),
+            pruned: HashMap::new(),
+            warnings: unpruned_build_dirs(&build.unreadable),
+            root,
+        })
+    }
+
+    pub fn take_warnings(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.warnings)
+    }
+
+    pub fn classify(&mut self, path: &Path, named: &[PathBuf]) -> Option<Kind> {
+        let kind = self.filter.classify(path)?;
+
+        if named.iter().any(|name| name == path) {
+            return Some(kind);
+        }
+        if !self.hidden && path.file_name().is_some_and(hides_entry) {
+            return None;
+        }
+        if self.ignored(path, false) {
+            return None;
+        }
+
+        let Some(base) = self.base_for(path, named) else {
+            return Some(kind);
+        };
+        let depth = path
+            .strip_prefix(&base)
+            .map_or(0, |relative| relative.components().count());
+
+        if self.max_depth.is_some_and(|max_depth| depth > max_depth) {
+            return None;
+        }
+
+        let parent = path.parent()?;
+        (!self.prunes_between(&base, parent)).then_some(kind)
+    }
+
+    pub fn admits_dir(&mut self, dir: &Path, named: &[PathBuf]) -> bool {
+        if named.iter().any(|name| name == dir) {
+            return true;
+        }
+        match self.base_for(dir, named) {
+            Some(base) => !self.prunes_between(&base, dir),
+            None => true,
+        }
+    }
+
+    fn base_for(&self, path: &Path, named: &[PathBuf]) -> Option<PathBuf> {
+        let nearest_named = named
+            .iter()
+            .filter(|name| path.starts_with(name))
+            .max_by_key(|name| name.components().count());
+
+        if let Some(name) = nearest_named {
+            return Some(name.clone());
+        }
+        if path.starts_with(&self.root) {
+            return Some(self.root.clone());
+        }
+        bounded_ancestors(path.parent()?, &Boundary::project())
+            .find(|dir| dir.join(".git").exists())
+            .map(Path::to_path_buf)
+    }
+
+    fn prunes_between(&mut self, base: &Path, dir: &Path) -> bool {
+        let Ok(relative) = dir.strip_prefix(base) else {
+            return false;
+        };
+        let mut current = base.to_path_buf();
+
+        for component in relative.components() {
+            current.push(component);
+            if self.prunes_dir(&current) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn prunes_dir(&mut self, dir: &Path) -> bool {
+        if let Some(&known) = self.pruned.get(dir) {
+            return known;
+        }
+
+        let name = dir.file_name().unwrap_or_default();
+        let pruned = self.ignored(dir, true) || self.gate().prunes(dir, name);
+
+        self.pruned.insert(dir.to_path_buf(), pruned);
+        pruned
+    }
+
+    fn ignored(&self, path: &Path, is_dir: bool) -> bool {
+        if self.filter.overrides_decide(path, is_dir) {
+            return false;
+        }
+        self.ignores
+            .iter()
+            .rev()
+            .map(|ignore| ignore.matched(path, is_dir))
+            .find(|matched| !matched.is_none())
+            .is_some_and(|matched| matched.is_ignore())
+    }
+
+    fn gate(&self) -> DirGate<'_> {
+        DirGate {
+            filter: &self.filter,
+            prune_dirs: &[],
+            build_dirs: &self.build_dirs,
+            hidden: self.hidden,
+        }
+    }
 }
 
 struct Collector<'s> {

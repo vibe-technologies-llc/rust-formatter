@@ -217,6 +217,8 @@ warning: src/lib.rs has unstaged changes; formatted the working tree
 warning: src/lib.rs was not re-added to the index; staging it would also stage its unstaged changes
 ```
 
+A file list and both git scopes leave alone what a directory walk would skip: a path under `.git/`, a hidden file or directory (unless `--hidden`), a build directory, a vendored crate, a directory `--exclude` or `--ignore-path` matches, or anything deeper than `--max-depth`. That is what keeps a `--staged --restage` hook away from the `cargo vendor` output a repository commits. The directories checked are the ones below the path you named, or, when you named none, below the repository root (`--since`, `--staged`) or the working directory (`--files-from`); `--max-depth` is measured from the same place. A file named as a path is formatted wherever it lives. `.gitignore` is not consulted for listed paths: git already applied it to the untracked files it lists, and a tracked file is formatted even when a pattern matches it.
+
 Submodules are separate repositories, so neither scope reaches inside one by default. `--recurse-submodules` applies the same scope in every initialized submodule — for `--since`, against the commit the superproject recorded — and `--restage` then writes to each submodule's own index:
 
 ```bash
@@ -239,7 +241,7 @@ rust-formatter --rust-only
 rust-formatter --toml-only
 ```
 
-Walker controls. `--max-depth` is measured from each directory you name and does not apply to the per-package walks inside a Cargo workspace. Neither `--hidden` nor `--no-ignore` will descend into `.git/` or a build directory:
+Walker controls. `--max-depth` is measured from each directory you name (under a git scope or `--files-from` with no path named, from the repository root or the working directory) and does not apply to the per-package walks inside a Cargo workspace. Neither `--hidden` nor `--no-ignore` will descend into `.git/` or a build directory:
 
 ```bash
 rust-formatter --hidden                     # walk dot-directories and dotfiles

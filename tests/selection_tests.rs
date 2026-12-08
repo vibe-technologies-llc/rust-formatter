@@ -58,7 +58,17 @@ fn git_repo(dir: &Path) -> bool {
     git(&["config", "user.email", "test@example.invalid"]);
     git(&["config", "user.name", "test"]);
     write(&dir.join("seed.txt"), "seed\n");
-    git(&["add", "-A"]) && git(&["commit", "--quiet", "-m", "seed"])
+    git(&["add", "-A"])
+        && git(&[
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "--quiet",
+            "-m",
+            "seed",
+        ])
 }
 
 fn git(dir: &Path, args: &[&str]) {
@@ -995,6 +1005,233 @@ fn since_warns_when_a_selected_path_is_partially_staged() {
         .stderr(predicates::str::contains(
             "has unstaged changes; formatted the working tree",
         ));
+}
+
+const CACHEDIR_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n";
+
+struct PrunedLocation {
+    name: &'static str,
+    file: &'static str,
+    fixture: &'static [(&'static str, &'static str)],
+    args: &'static [&'static str],
+}
+
+const PRUNED_LOCATIONS: [PrunedLocation; 6] = [
+    PrunedLocation {
+        name: "vendored crate with a checksum",
+        file: "third_party/dep/src/data.toml",
+        fixture: &[("third_party/dep/.cargo-checksum.json", "{\"files\":{}}\n")],
+        args: &[],
+    },
+    PrunedLocation {
+        name: "build directory tagged CACHEDIR.TAG",
+        file: "build-out/debug/build/x/out/gen.toml",
+        fixture: &[("build-out/CACHEDIR.TAG", CACHEDIR_TAG)],
+        args: &[],
+    },
+    PrunedLocation {
+        name: "hidden directory",
+        file: ".hidden/a.toml",
+        fixture: &[],
+        args: &[],
+    },
+    PrunedLocation {
+        name: "--ignore-path match",
+        file: "ignored/a.toml",
+        fixture: &[("patterns.ignore", "ignored/\n")],
+        args: &["--ignore-path", "patterns.ignore"],
+    },
+    PrunedLocation {
+        name: "--exclude match",
+        file: "generated/a.toml",
+        fixture: &[],
+        args: &["--exclude", "generated"],
+    },
+    PrunedLocation {
+        name: "--max-depth bound",
+        file: "deep/er/a.toml",
+        fixture: &[],
+        args: &["--max-depth", "1"],
+    },
+];
+
+#[derive(Clone, Copy, Debug)]
+enum ListedScope {
+    Staged,
+    Since,
+    FilesFrom,
+}
+
+fn commit_all(dir: &Path, message: &str) {
+    git(dir, &["add", "-A"]);
+    git(
+        dir,
+        &[
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "--quiet",
+            "-m",
+            message,
+        ],
+    );
+}
+
+#[test]
+fn listed_paths_skip_every_location_the_walk_prunes() {
+    let mut rewritten = Vec::new();
+
+    for location in &PRUNED_LOCATIONS {
+        for scope in [
+            ListedScope::Staged,
+            ListedScope::Since,
+            ListedScope::FilesFrom,
+        ] {
+            let temp = tempdir().unwrap();
+            let lists = tempdir().unwrap();
+
+            if !git_repo(temp.path()) {
+                return;
+            }
+            for (path, body) in location.fixture {
+                write(&temp.path().join(path), body);
+            }
+
+            let pruned = write(&temp.path().join(location.file), DIRTY);
+            let kept = write(&temp.path().join("kept.toml"), DIRTY);
+
+            let mut cmd = formatter();
+
+            cmd.current_dir(temp.path()).args(location.args);
+            match scope {
+                ListedScope::Staged => {
+                    git(temp.path(), &["add", "-A"]);
+                    cmd.arg("--staged");
+                }
+                ListedScope::Since => {
+                    commit_all(temp.path(), "change");
+                    cmd.args(["--since", "HEAD~1"]);
+                }
+                ListedScope::FilesFrom => {
+                    let list = write(
+                        &lists.path().join("list.txt"),
+                        &format!("{}\n{}\n", pruned.display(), kept.display()),
+                    );
+
+                    cmd.arg("--files-from").arg(list);
+                }
+            }
+            cmd.assert().success();
+
+            assert_eq!(read(&kept), CLEAN, "{} under {scope:?}", location.name);
+            if read(&pruned) != DIRTY {
+                rewritten.push(format!("{} under {scope:?}", location.name));
+            }
+        }
+    }
+
+    assert!(rewritten.is_empty(), "rewritten: {rewritten:#?}");
+}
+
+#[test]
+fn a_listed_file_outside_the_working_directory_is_judged_from_its_repository() {
+    let temp = tempdir().unwrap();
+    let elsewhere = tempdir().unwrap();
+
+    if !git_repo(temp.path()) {
+        return;
+    }
+
+    let hidden = write(&temp.path().join(".hidden/a.toml"), DIRTY);
+    let kept = write(&temp.path().join("kept.toml"), DIRTY);
+
+    let list = write(
+        &elsewhere.path().join("list.txt"),
+        &format!("{}\n{}\n", hidden.display(), kept.display()),
+    );
+
+    formatter()
+        .current_dir(elsewhere.path())
+        .arg("--files-from")
+        .arg(&list)
+        .assert()
+        .success();
+
+    assert_eq!(read(&kept), CLEAN);
+    assert_eq!(read(&hidden), DIRTY);
+}
+
+#[test]
+fn a_named_file_in_a_pruned_location_is_still_formatted() {
+    for location in PRUNED_LOCATIONS
+        .iter()
+        .filter(|location| location.args.is_empty())
+    {
+        let temp = tempdir().unwrap();
+
+        for (path, body) in location.fixture {
+            write(&temp.path().join(path), body);
+        }
+
+        let named = write(&temp.path().join(location.file), DIRTY);
+
+        formatter()
+            .current_dir(temp.path())
+            .arg(&named)
+            .assert()
+            .success();
+
+        assert_eq!(read(&named), CLEAN, "{}", location.name);
+    }
+}
+
+#[test]
+fn a_git_scope_narrowed_to_a_pruned_file_still_formats_it() {
+    let temp = tempdir().unwrap();
+
+    if !git_repo(temp.path()) {
+        return;
+    }
+
+    let named = write(&temp.path().join(".hidden/a.toml"), DIRTY);
+    let sibling = write(&temp.path().join(".hidden/b.toml"), DIRTY);
+
+    git(temp.path(), &["add", "-A"]);
+
+    formatter()
+        .current_dir(temp.path())
+        .arg("--staged")
+        .arg(&named)
+        .assert()
+        .success();
+
+    assert_eq!(read(&named), CLEAN);
+    assert_eq!(read(&sibling), DIRTY);
+}
+
+#[test]
+fn max_depth_under_a_git_scope_is_measured_from_the_named_directory() {
+    let temp = tempdir().unwrap();
+
+    if !git_repo(temp.path()) {
+        return;
+    }
+
+    let shallow = write(&temp.path().join("sub/top.toml"), DIRTY);
+    let deep = write(&temp.path().join("sub/one/two.toml"), DIRTY);
+
+    git(temp.path(), &["add", "-A"]);
+
+    formatter()
+        .current_dir(temp.path())
+        .args(["--staged", "--max-depth", "1", "sub"])
+        .assert()
+        .success();
+
+    assert_eq!(read(&shallow), CLEAN);
+    assert_eq!(read(&deep), DIRTY);
 }
 
 // ------------------------------------------------------------ workspace scope
