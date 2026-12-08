@@ -86,4 +86,4 @@ The design lives in `.claude/rules/`, each file loaded when its code is in play.
 
 User-facing reference lives in `README.md` and `docs/` (`configuration.md`, `toml-style.md`,
 `versions.md`, `editors.md`). Open work lives in `docs/ROADMAP.md` and the files it indexes
-(`BUGS.md`, `QUALITY.md`); read it before starting new work.
+(one per kind of work, listed there); read it before starting new work.
