@@ -243,13 +243,6 @@ Wrong output, lost content, crashes and unsafe behaviour in code that ships. Fou
     `reconcile`, or document that the top-level key always wins.
   - Done when: both cross-layer cases are tested.
 
-- [builder] **A metadata table written as an inline table is refused** (medium)
-  - Where: `src/settings.rs:970-986` (`item.as_table()`).
-  - What goes wrong: `[package.metadata]` / `rust-formatter = { sort-deps = true }` is valid for
-    cargo, but every run exits 2 with "`[package.metadata.rust-formatter]` is not a table".
-  - Fix: accept `as_table_like()` and convert it before deserialising.
-  - Done when: inline and dotted-key metadata forms load in a test.
-
 - [builder] **Relative paths in `$CARGO_HOME/config.toml` resolve against `$CARGO_HOME`** (low)
   - Where: `src/cargo_config.rs:56-58` (home layer base), `:93-96`.
   - What goes wrong: cargo resolves config-relative paths against the parent of the directory that
@@ -282,24 +275,6 @@ Wrong output, lost content, crashes and unsafe behaviour in code that ships. Fou
   - Fix: without a repository or workspace boundary, stop at the start directory or at the first
     directory the current user does not own.
   - Done when: a test with a config in a non-repository parent ignores it.
-
-- [builder] **List values are rendered with Rust `Debug` escaping** (low)
-  - Where: `src/settings.rs:169-172`; parsed back at `src/rustfmt_config.rs:159-162`,
-    `src/cli.rs:1410-1423`.
-  - What goes wrong (confirmed for `"cafe\u{301}/"`): a combining mark renders as `\u{301}`, which
-    is not valid TOML, so an `ignore` list with a decomposed accent fails with
-    `PatternListExpected`.
-  - Fix: render with `toml_edit::Value::from(text)`.
-  - Done when: a round-trip test with a combining mark passes.
-
-- [builder] **Empty and bare-word `RUST_FORMATTER_*` values fail** (low)
-  - Where: `src/settings.rs:533-551`, `:278-296`, `:374-378`; `docs/configuration.md:151`.
-  - What goes wrong: `RUST_FORMATTER_CACHE=` from an unset CI variable exits 2, and
-    `RUST_FORMATTER_PRESET=cargo` fails although the docs suggest it works. The preset variable is
-    also missing from `-v`.
-  - Fix: treat an empty value as unset, and wrap a bare scalar into a one-element list for list
-    settings.
-  - Done when: env tests cover empty, bare-word, bad-number and out-of-range values (TESTING.md).
 
 - [builder] **`--print-settings` names only the last layer for merged values** (low)
   - Where: `src/settings.rs:386-413`, `:1022-1062`, `src/cli.rs:1467-1475`.
