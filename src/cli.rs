@@ -1922,6 +1922,12 @@ fn dispatch(args: impl IntoIterator<Item = std::ffi::OsString>, bin_name: &'stat
         fail_run(usage, &cli, settings.message_format);
     }
 
+    if let Some(name) = &settings.toolchain
+        && let Err(err) = crate::toolchain::validate(name)
+    {
+        fail_run(err, &cli, settings.message_format);
+    }
+
     let choice = settings.color.unwrap_or_default();
     let watch = cli.watch;
     let message_format = settings.message_format;

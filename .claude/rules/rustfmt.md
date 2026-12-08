@@ -19,6 +19,14 @@ paths:
 - `--toolchain auto` tries `$RUSTFMT`, rustup's `nightly`, rustup's active toolchain, then a
   `rustfmt` on `PATH`; rustup is not required. A named toolchain or a `rust-toolchain.toml` pin asks
   rustup for that one. The project's toolchain files are read, never written.
+- A toolchain name comes from a repository's pin, the environment or a flag, so it is checked
+  once the settings are merged (`toolchain::validate`, again in `toolchain::resolve`): non-empty,
+  no leading `-`, no path separator, no control character, else `Error::InvalidToolchain`. Without
+  that a pin of `--override` becomes an option of `rustup toolchain install`. What rustup prints is
+  escaped (`toolchain::escaped`) before it reaches a prompt or an error. A `path` toolchain in
+  `rust-toolchain.toml` is never read, only `channel`.
+- `on_path` takes only an absolute `PATH` entry (a relative one would find a binary planted in the
+  repository being formatted) and, on Unix, only a file with an execute bit.
 - Everything this tool sets (`group_imports = "StdExternalCrate"`, `imports_granularity = "Crate"`,
   user `config`) goes through `--config`, which stable rustfmt honours, so stable and nightly
   produce the same bytes. Only `--range` (`--file-lines`) needs nightly and is refused by name

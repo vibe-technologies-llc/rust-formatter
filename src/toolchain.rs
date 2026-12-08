@@ -5,12 +5,13 @@
 //! rustup at all, and cargo's own `$RUSTFMT` names one directly.
 
 use std::{
+    ffi::OsStr,
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, ToolchainFault};
 
 /// The toolchain name that asks for the best rustfmt available rather than
 /// naming one. It is the built-in default, so a machine with no nightly is a
@@ -119,10 +120,40 @@ impl InstallPolicy {
     }
 }
 
+pub fn validate(name: &str) -> Result<()> {
+    let fault = if name.is_empty() {
+        ToolchainFault::Empty
+    } else if name.starts_with('-') {
+        ToolchainFault::LeadingDash
+    } else if name.contains(['/', '\\']) {
+        ToolchainFault::PathSeparator
+    } else if name.contains(char::is_control) {
+        ToolchainFault::ControlCharacter
+    } else {
+        return Ok(());
+    };
+
+    Err(Error::InvalidToolchain {
+        name: name.to_string(),
+        fault,
+    })
+}
+
+pub fn escaped(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\n' | '\t' => c.to_string(),
+            c if c.is_control() => c.escape_default().to_string(),
+            c => c.to_string(),
+        })
+        .collect()
+}
+
 pub fn resolve(requested: &str, install: InstallPolicy) -> Result<Resolved> {
     if requested.eq_ignore_ascii_case(AUTO) {
         resolve_auto()
     } else {
+        validate(requested)?;
         resolve_named(requested, install)
     }
 }
@@ -275,7 +306,7 @@ fn rustup_which(bin: &str, toolchain: Option<&str>) -> Rustup {
     };
 
     if !output.status.success() {
-        let details = String::from_utf8_lossy(&output.stderr);
+        let details = escaped(&String::from_utf8_lossy(&output.stderr));
         let details = details.trim();
 
         return Rustup::Refused {
@@ -420,10 +451,27 @@ pub fn cargo_for_metadata(rustfmt: Option<&Path>, toolchain: &str) -> Option<Pat
 }
 
 pub fn on_path(name: &str) -> Option<PathBuf> {
-    let paths = std::env::var_os("PATH")?;
-    std::env::split_paths(&paths)
+    on_search_path(&std::env::var_os("PATH")?, name)
+}
+
+fn on_search_path(paths: &OsStr, name: &str) -> Option<PathBuf> {
+    std::env::split_paths(paths)
+        .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(name))
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| is_executable(candidate))
+}
+
+#[cfg(unix)]
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+
+    path.metadata()
+        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_executable(path: &Path) -> bool {
+    path.is_file()
 }
 
 #[cfg(test)]
@@ -477,5 +525,128 @@ mod tests {
     #[test]
     fn an_empty_rustfmt_variable_is_not_a_resolution() {
         assert!(PathBuf::from("").components().count() <= 1);
+    }
+
+    #[test]
+    fn a_name_rustup_could_read_as_an_option_is_refused() {
+        for (name, fault) in [
+            ("", ToolchainFault::Empty),
+            ("--override", ToolchainFault::LeadingDash),
+            ("-c", ToolchainFault::LeadingDash),
+            ("../escape", ToolchainFault::PathSeparator),
+            ("a\\b", ToolchainFault::PathSeparator),
+            ("nightly\n--default", ToolchainFault::ControlCharacter),
+            ("stable\u{1b}[2J", ToolchainFault::ControlCharacter),
+        ] {
+            match validate(name) {
+                Err(Error::InvalidToolchain {
+                    name: refused,
+                    fault: found,
+                }) => {
+                    assert_eq!(refused, name);
+                    assert_eq!(found, fault);
+                }
+                other => panic!("{name:?} was not refused: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn every_channel_spelling_rustup_documents_is_accepted() {
+        for name in [
+            "stable",
+            "nightly",
+            "beta",
+            "auto",
+            "1.85",
+            "1.85.0",
+            "nightly-2026-06-01",
+            "stable-x86_64-unknown-linux-gnu",
+            "my-custom.toolchain_1",
+        ] {
+            validate(name).unwrap();
+        }
+    }
+
+    #[test]
+    fn resolving_a_refused_name_never_reaches_rustup() {
+        let err = resolve("--override", InstallPolicy::Always).unwrap_err();
+
+        assert!(matches!(err, Error::InvalidToolchain { .. }));
+        assert_eq!(err.diagnostic().code, "invalid-toolchain");
+    }
+
+    #[test]
+    fn control_characters_are_escaped_when_printed() {
+        assert_eq!(escaped("a\u{1b}[31mb"), "a\\u{1b}[31mb");
+        assert_eq!(escaped("one\ntwo\tthree"), "one\ntwo\tthree");
+        assert_eq!(escaped("plain"), "plain");
+    }
+
+    #[cfg(unix)]
+    fn executable(dir: &Path, name: &str, mode: u32) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = dir.join(name);
+
+        std::fs::write(&path, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_non_executable_file_earlier_on_path_is_skipped() {
+        let temp = tempfile::tempdir().unwrap();
+        let first = temp.path().join("first");
+        let second = temp.path().join("second");
+
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+
+        executable(&first, "rustfmt", 0o644);
+
+        let real = executable(&second, "rustfmt", 0o755);
+        let paths = std::env::join_paths([&first, &second]).unwrap();
+
+        assert_eq!(on_search_path(&paths, "rustfmt"), Some(real));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_named_like_the_binary_is_not_one() {
+        let temp = tempfile::tempdir().unwrap();
+
+        std::fs::create_dir_all(temp.path().join("rustfmt")).unwrap();
+
+        let paths = std::env::join_paths([temp.path()]).unwrap();
+
+        assert_eq!(on_search_path(&paths, "rustfmt"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_relative_path_entry_is_skipped() {
+        let temp = tempfile::tempdir().unwrap();
+        let cwd = std::env::current_dir().unwrap();
+
+        executable(temp.path(), "rustfmt", 0o755);
+
+        let climb: PathBuf = cwd.components().skip(1).map(|_| "..").collect();
+        let relative = climb.join(temp.path().strip_prefix("/").unwrap());
+
+        assert!(relative.is_relative());
+        assert!(relative.join("rustfmt").is_file());
+
+        let paths = std::env::join_paths([relative.as_path()]).unwrap();
+
+        assert_eq!(on_search_path(&paths, "rustfmt"), None);
+
+        let absolute = std::env::join_paths([temp.path()]).unwrap();
+
+        assert_eq!(
+            on_search_path(&absolute, "rustfmt"),
+            Some(temp.path().join("rustfmt"))
+        );
     }
 }

@@ -1311,3 +1311,62 @@ fn install_toolchain_runs_the_command_it_would_have_printed() {
         "{asked}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_pinned_channel_that_looks_like_an_option_never_reaches_rustup() {
+    let temp = tempdir().unwrap();
+    let bin = temp.path().join("bin");
+    let repo = temp.path().join("repo");
+
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&repo).unwrap();
+
+    let log = temp.path().join("asked.txt");
+
+    shim(
+        &bin,
+        "rustup",
+        &format!(
+            "for arg in \"$@\"; do printf '%s\\n' \"$arg\" >> {log}; done\n\
+             echo 'no rustfmt' >&2\n\
+             exit 1",
+            log = log.display(),
+        ),
+    );
+
+    fs::write(
+        repo.join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"--override\"\n",
+    )
+    .unwrap();
+    fs::write(repo.join("main.rs"), "fn  main(){}\n").unwrap();
+
+    formatter()
+        .env("PATH", &bin)
+        .env_remove("RUSTFMT")
+        .args(["--install-toolchain", "--no-cache"])
+        .arg(repo.join("main.rs"))
+        .assert()
+        .failure()
+        .code(2)
+        .stderr(predicates::str::contains("starts with a dash"));
+
+    assert!(!log.exists(), "{}", fs::read_to_string(&log).unwrap());
+
+    formatter()
+        .env("PATH", &bin)
+        .env_remove("RUSTFMT")
+        .args([
+            "--install-toolchain",
+            "--no-cache",
+            "--toolchain",
+            "--override",
+        ])
+        .arg(repo.join("main.rs"))
+        .assert()
+        .failure()
+        .code(2);
+
+    assert!(!log.exists());
+}

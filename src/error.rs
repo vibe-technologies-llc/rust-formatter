@@ -81,6 +81,13 @@ pub enum Error {
         version: String,
     },
 
+    #[error(
+        "'{}' is not a toolchain name rustup would accept: {fault}.\n\
+         Name a channel such as stable, nightly or 1.85, or use --toolchain auto.",
+        crate::toolchain::escaped(.name)
+    )]
+    InvalidToolchain { name: String, fault: ToolchainFault },
+
     #[error("Target path does not exist: {}", .0.display())]
     PathNotFound(PathBuf),
 
@@ -206,6 +213,22 @@ pub enum Error {
 
     #[error(transparent)]
     Usage(#[from] Usage),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[non_exhaustive]
+pub enum ToolchainFault {
+    #[error("it is empty")]
+    Empty,
+
+    #[error("it starts with a dash, so rustup would read it as an option")]
+    LeadingDash,
+
+    #[error("it contains a path separator")]
+    PathSeparator,
+
+    #[error("it contains a control character")]
+    ControlCharacter,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
@@ -340,6 +363,7 @@ impl Error {
             Self::RustfmtNotFound { .. } => plain("rustfmt-not-found"),
             Self::UnstableRustfmtRequired { .. } => plain("unstable-rustfmt-required"),
             Self::NightlyRustfmtRequired { .. } => plain("nightly-rustfmt-required"),
+            Self::InvalidToolchain { .. } => plain("invalid-toolchain"),
             Self::PathNotFound(path) => at("path-not-found", path),
             Self::UnsupportedTarget(path) => at("unsupported-target", path),
             Self::NoFormattableFilesFound(path) => at("no-formattable-files-found", path),

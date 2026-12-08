@@ -64,6 +64,10 @@ nothing is passed over and the search goes on: rustup reports its own malformed
 file, and a formatter that refused to run over one would be reporting someone
 else's problem twice.
 
+Whichever layer wins, the toolchain name is refused (`invalid-toolchain`, exit 2) when it is
+empty, starts with `-`, contains a path separator or contains a control character, so a pin can
+never reach rustup as an option. `--print-settings` still prints it.
+
 It is the lowest layer above the defaults, so anything this tool owns outranks
 it. A repository that pins `stable` for its build but wants nightly formatting
 says so once:
