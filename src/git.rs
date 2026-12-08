@@ -1,7 +1,8 @@
 use std::{
     collections::{HashMap, HashSet},
     ffi::{OsStr, OsString},
-    fs, io,
+    fs,
+    io::{self, Write},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     sync::OnceLock,
@@ -25,6 +26,9 @@ const MAX_PATHSPEC_BYTES: usize = 48 * 1024;
 /// because a path that swapped between a symlink and a regular file is a
 /// content change like any other; `D` and `U` cannot be.
 const DIFF_FILTER: &str = "--diff-filter=ACMRT";
+
+const REGULAR_FILE_MODES: [&str; 2] = ["100644", "100755"];
+const UNFILTERED: [&[u8]; 2] = [b"unspecified", b"unset"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GitScope {
@@ -175,10 +179,6 @@ fn resolved_git_path(cwd: &Path, args: &[&str]) -> Result<PathBuf> {
     Ok(simplify_path(normalize_lexically(&base.join(path))))
 }
 
-/// Re-add the formatted paths to the index they came from, so a pre-commit hook
-/// commits what was formatted. A path whose working tree already differed from
-/// the index is left alone: staging it would also stage the edits the user
-/// deliberately kept out of the commit.
 pub fn restage<'a>(plan: &GitPlan, paths: impl Iterator<Item = &'a Path>) -> Result<Vec<String>> {
     let drifted: HashSet<&Path> = plan.drifted.iter().map(PathBuf::as_path).collect();
     let mut warnings = Vec::new();
@@ -204,16 +204,11 @@ pub fn restage<'a>(plan: &GitPlan, paths: impl Iterator<Item = &'a Path>) -> Res
         by_repo.entry(root).or_default().push(pathspec(relative));
     }
 
-    let superproject = plan.repos.first().map(PathBuf::as_path);
     let mut roots: Vec<&Path> = by_repo.keys().copied().collect();
 
     roots.sort_unstable();
     for root in roots {
-        let git = if superproject == Some(root) {
-            Git::inherited(root)
-        } else {
-            Git::isolated(root)?
-        };
+        let git = repo_git(root, is_superproject(plan, root))?;
         let mut specs = by_repo.remove(root).unwrap_or_default();
 
         specs.sort_unstable();
@@ -227,6 +222,151 @@ pub fn restage<'a>(plan: &GitPlan, paths: impl Iterator<Item = &'a Path>) -> Res
 
     warnings.sort_unstable();
     Ok(warnings)
+}
+
+#[derive(Debug)]
+pub struct StagedBlob {
+    pub bytes: Vec<u8>,
+    repo: PathBuf,
+    superproject: bool,
+    relative: PathBuf,
+    mode: String,
+}
+
+impl StagedBlob {
+    pub fn replace(&self, bytes: &[u8]) -> Result<()> {
+        let git = repo_git(&self.repo, self.superproject)?;
+        let hash_args = ["hash-object", "-w", "--no-filters", "--stdin"];
+
+        let written = git.fed(&hash_args, bytes)?;
+
+        let Some(object) = text(&written).filter(|object| !object.is_empty()) else {
+            return Err(Error::GitObjectIdMissing {
+                command: describe(&hash_args),
+            });
+        };
+
+        git.checked(&[
+            OsStr::new("update-index"),
+            OsStr::new("--cacheinfo"),
+            OsStr::new(&self.mode),
+            OsStr::new(&object),
+            self.relative.as_os_str(),
+        ])?;
+        Ok(())
+    }
+}
+
+pub fn staged_blob(plan: &GitPlan, path: &Path) -> Result<Option<StagedBlob>> {
+    let Some(root) = owning_repo(plan, path) else {
+        return Ok(None);
+    };
+    let Ok(relative) = path.strip_prefix(root) else {
+        return Ok(None);
+    };
+    let superproject = is_superproject(plan, root);
+
+    let git = repo_git(root, superproject)?;
+
+    let Some(entry) = index_entry(git, relative)? else {
+        return Ok(None);
+    };
+
+    if !REGULAR_FILE_MODES.contains(&entry.mode.as_str()) {
+        return Ok(None);
+    }
+    if converts(git, relative)? {
+        return Err(Error::StagedContentConverted {
+            path: path.to_path_buf(),
+        });
+    }
+
+    let bytes = git.checked(&["cat-file", "blob", &entry.object])?;
+
+    Ok(Some(StagedBlob {
+        bytes,
+        repo: root.to_path_buf(),
+        superproject,
+        relative: relative.to_path_buf(),
+        mode: entry.mode,
+    }))
+}
+
+struct IndexEntry {
+    mode: String,
+    object: String,
+}
+
+fn index_entry(git: Git<'_>, relative: &Path) -> Result<Option<IndexEntry>> {
+    let spec = pathspec(relative);
+    let stdout = git.checked(&[
+        OsStr::new("ls-files"),
+        OsStr::new("--stage"),
+        OsStr::new("-z"),
+        OsStr::new("--"),
+        spec.as_os_str(),
+    ])?;
+
+    let Some(entry) = stdout.split(|byte| *byte == 0).find(|e| !e.is_empty()) else {
+        return Ok(None);
+    };
+    let Some(tab) = entry.iter().position(|byte| *byte == b'\t') else {
+        return Ok(None);
+    };
+
+    let Ok(fields) = std::str::from_utf8(&entry[..tab]) else {
+        return Ok(None);
+    };
+    let mut fields = fields.split_ascii_whitespace();
+
+    let (Some(mode), Some(object)) = (fields.next(), fields.next()) else {
+        return Ok(None);
+    };
+    Ok(Some(IndexEntry {
+        mode: mode.to_string(),
+        object: object.to_string(),
+    }))
+}
+
+fn converts(git: Git<'_>, relative: &Path) -> Result<bool> {
+    let path = relative.as_os_str();
+    let attributes = git.checked(&[
+        OsStr::new("check-attr"),
+        OsStr::new("-z"),
+        OsStr::new("filter"),
+        OsStr::new("--"),
+        path,
+    ])?;
+
+    let filtered = attributes
+        .split(|byte| *byte == 0)
+        .nth(2)
+        .is_some_and(|value| !UNFILTERED.contains(&value));
+
+    if filtered {
+        return Ok(true);
+    }
+
+    let cleaned = git.checked(&[OsStr::new("hash-object"), OsStr::new("--"), path])?;
+    let raw = git.checked(&[
+        OsStr::new("hash-object"),
+        OsStr::new("--no-filters"),
+        OsStr::new("--"),
+        path,
+    ])?;
+    Ok(cleaned != raw)
+}
+
+fn is_superproject(plan: &GitPlan, root: &Path) -> bool {
+    plan.repos.first().map(PathBuf::as_path) == Some(root)
+}
+
+fn repo_git(root: &Path, superproject: bool) -> Result<Git<'_>> {
+    if superproject {
+        Ok(Git::inherited(root))
+    } else {
+        Git::isolated(root)
+    }
 }
 
 fn owning_repo<'p>(plan: &'p GitPlan, path: &Path) -> Option<&'p Path> {
@@ -595,6 +735,48 @@ impl<'a> Git<'a> {
     }
 
     fn run<S: AsRef<OsStr>>(self, args: &[S]) -> Result<Output> {
+        self.command(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(|err| spawn_failure(args, err))
+    }
+
+    fn fed<S: AsRef<OsStr>>(self, args: &[S], input: &[u8]) -> Result<Vec<u8>> {
+        let mut child = self
+            .command(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|err| spawn_failure(args, err))?;
+
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(input)
+                .map_err(|err| Error::CommandExecutionFailed {
+                    command: describe(args),
+                    source: err,
+                })?;
+        }
+
+        let output = child
+            .wait_with_output()
+            .map_err(|err| Error::CommandExecutionFailed {
+                command: describe(args),
+                source: err,
+            })?;
+
+        if !output.status.success() {
+            return Err(Error::GitCommandFailed {
+                command: describe(args),
+                details: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+            });
+        }
+        Ok(output.stdout)
+    }
+
+    fn command<S: AsRef<OsStr>>(self, args: &[S]) -> Command {
         let mut command = Command::new("git");
 
         for name in self.removed_env {
@@ -603,17 +785,18 @@ impl<'a> Git<'a> {
         command
             .arg("--no-optional-locks")
             .args(args)
-            .current_dir(self.cwd)
-            .stdin(Stdio::null())
-            .stderr(Stdio::piped())
-            .output()
-            .map_err(|err| match err.kind() {
-                io::ErrorKind::NotFound => Error::GitNotFound,
-                _ => Error::CommandExecutionFailed {
-                    command: describe(args),
-                    source: err,
-                },
-            })
+            .current_dir(self.cwd);
+        command
+    }
+}
+
+fn spawn_failure<S: AsRef<OsStr>>(args: &[S], err: io::Error) -> Error {
+    match err.kind() {
+        io::ErrorKind::NotFound => Error::GitNotFound,
+        _ => Error::CommandExecutionFailed {
+            command: describe(args),
+            source: err,
+        },
     }
 }
 
@@ -1317,6 +1500,33 @@ mod tests {
     #[test]
     fn the_submodule_depth_is_capped() {
         assert_eq!(MAX_SUBMODULE_DEPTH, 32);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_staged_symlink_has_no_blob_to_format() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+
+        if !seeded(dir) {
+            return;
+        }
+        fs::write(dir.join("real.toml"), "a = 1\n").unwrap();
+        std::os::unix::fs::symlink("real.toml", dir.join("swapped.toml")).unwrap();
+
+        assert!(git(dir, &["add", "-A"]));
+
+        fs::remove_file(dir.join("swapped.toml")).unwrap();
+        fs::write(dir.join("swapped.toml"), "b = 2\n").unwrap();
+
+        let root = repository_root(dir).unwrap();
+        let plan = plan_for(&root);
+
+        let symlink = staged_blob(&plan, &root.join("swapped.toml")).unwrap();
+        let regular = staged_blob(&plan, &root.join("real.toml")).unwrap();
+
+        assert!(symlink.is_none());
+        assert_eq!(regular.map(|blob| blob.bytes), Some(b"a = 1\n".to_vec()));
     }
 
     #[test]

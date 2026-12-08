@@ -210,12 +210,15 @@ Both scopes select *paths* and rewrite the **working tree**. `--restage` re-adds
 rust-formatter --staged --restage
 ```
 
-If a staged file also has unstaged edits, the bytes formatted are not the bytes that would be committed. rust-formatter says so on stderr, and `--restage` deliberately leaves that path alone: staging it would also stage the edits you kept out of the commit.
+A staged file that also has unstaged edits — partly staged with `git add -p`, or fixed by a format-on-save after it was staged — has two contents, and the commit carries the staged one. Under `--staged --check` (and `--list-different`) rust-formatter judges that path by its staged content, formatted in memory at its real path so the project's configuration and edition still apply; the diff it prints is of what would be committed. `--staged --restage` formats the staged content and writes the result back to the index, keeping the entry's mode, and leaves the working copy alone: re-adding the file would also stage the edits you kept out of the commit. Plain `--staged` formats the working copy as before. Each case is named on stderr:
 
 ```
+warning: src/lib.rs has unstaged changes; checked the staged content
+warning: src/lib.rs has unstaged changes; formatted the staged content in the index and left the working tree alone
 warning: src/lib.rs has unstaged changes; formatted the working tree
-warning: src/lib.rs was not re-added to the index; staging it would also stage its unstaged changes
 ```
+
+When git converts such a path between the index and the working tree — a `filter` attribute, or a line-ending conversion such as `text` with CRLF in the working copy — its staged content is not in the form the formatter sees on disk, so the path is refused with an error (`staged-content-converted`) instead of being judged. Stage or stash its unstaged changes and run again.
 
 A file list and both git scopes leave alone what a directory walk would skip: a path under `.git/`, a hidden file or directory (unless `--hidden`), a build directory, a vendored crate, a directory `--exclude` or `--ignore-path` matches, or anything deeper than `--max-depth`. That is what keeps a `--staged --restage` hook away from the `cargo vendor` output a repository commits. The directories checked are the ones below the path you named, or, when you named none, below the repository root (`--since`, `--staged`) or the working directory (`--files-from`); `--max-depth` is measured from the same place. A file named as a path is formatted wherever it lives. `.gitignore` is not consulted for listed paths: git already applied it to the untracked files it lists, and a tracked file is formatted even when a pattern matches it.
 

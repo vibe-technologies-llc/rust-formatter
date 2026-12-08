@@ -188,6 +188,18 @@ pub enum Error {
     #[error("git command failed ({command}): {details}")]
     GitCommandFailed { command: String, details: String },
 
+    #[error("git printed no object id ({command})")]
+    GitObjectIdMissing { command: String },
+
+    #[error(
+        "{} has unstaged changes, and git converts it between the index and the working tree \
+         (a clean filter or a line-ending conversion), so its staged content cannot be formatted \
+         on its own.\n\
+         Stage or stash its unstaged changes, then run again.",
+        .path.display()
+    )]
+    StagedContentConverted { path: PathBuf },
+
     #[error(
         "--files-from - reads a list of paths from standard input, but standard input is a terminal.\n\
          Pipe a list in, or pass a file path instead."
@@ -421,6 +433,8 @@ impl Error {
             Self::NotAGitRepository(path) => at("not-a-git-repository", path),
             Self::UnknownGitRef(_) => plain("unknown-git-ref"),
             Self::GitCommandFailed { .. } => plain("git-command-failed"),
+            Self::GitObjectIdMissing { .. } => plain("git-object-id-missing"),
+            Self::StagedContentConverted { path } => at("staged-content-converted", path),
             Self::StdinIsATerminal => plain("stdin-is-a-terminal"),
             Self::ThreadPanicked { .. } => plain("thread-panicked"),
             Self::FormatPanicked { path, message } => Diagnostic {

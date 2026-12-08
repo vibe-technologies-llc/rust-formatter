@@ -313,12 +313,6 @@ pub fn resolve(
             let changed = git::changed_files(selection, &cwd)?;
 
             warnings.extend(changed.warnings.iter().cloned());
-            warnings.extend(changed.drifted.iter().map(|path| {
-                format!(
-                    "warning: {} has unstaged changes; formatted the working tree",
-                    path.display()
-                )
-            }));
             git_plan = Some(GitPlan::from(&changed));
             (changed.files, changed.root)
         }

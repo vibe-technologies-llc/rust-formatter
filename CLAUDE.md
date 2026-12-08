@@ -45,7 +45,9 @@ The binary is `cli::main` → `lib::run`. The pipeline, by module:
    `runner::FormatterOptions`. Subcommands (`completions`, `man`, `hook`) read no settings.
 2. **`selection.rs`** turns paths, `--files-from`, or a **`git.rs`** scope (`--staged`, `--since`)
    into a `Plan` of `detector::TargetKind`s (workspace, crate, directory, loose file), filtered by
-   `Selector` (include/exclude globs, gitignore, TOML skips, languages).
+   `Selector` (include/exclude globs, gitignore, TOML skips, languages). **`staged.rs`** takes the
+   paths whose working copy drifted from the index out of a `--staged --check`/`--restage` plan
+   and judges or re-indexes their staged blob instead.
 3. **`runner.rs`** owns the run: resolves rustfmt once via **`toolchain.rs`** /
    **`toolchain_file.rs`** and probes its capabilities, builds jobs for **`pool.rs`** (one queue
    for both languages, heaviest first), consults **`cache.rs`**, drives rustfmt in argv-budgeted

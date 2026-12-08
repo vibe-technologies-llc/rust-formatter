@@ -416,11 +416,8 @@ fn staged_formats_only_staged_paths() {
     assert_eq!(read(&unstaged), DIRTY);
 }
 
-/// The formatter rewrites the working tree, so for a partially staged file the
-/// bytes it formats are not the bytes that would be committed. Saying so is the
-/// whole contract of `--staged`.
 #[test]
-fn staged_warns_when_the_working_tree_has_drifted() {
+fn staged_check_says_it_checked_the_staged_content_of_a_drifted_path() {
     let temp = tempdir().unwrap();
 
     if !git_repo(temp.path()) {
@@ -440,7 +437,7 @@ fn staged_warns_when_the_working_tree_has_drifted() {
         .failure()
         .code(1)
         .stderr(predicates::str::contains(
-            "has unstaged changes; formatted the working tree",
+            "has unstaged changes; checked the staged content",
         ));
 }
 
@@ -593,10 +590,8 @@ fn restage_puts_the_formatted_bytes_in_the_index() {
     assert_eq!(show(temp.path(), ":indexed.toml"), CLEAN);
 }
 
-/// Staging a partially staged file would also stage the edits the user kept out
-/// of the commit, so it is left alone and named.
 #[test]
-fn restage_leaves_a_partially_staged_path_alone() {
+fn restage_formats_a_partially_staged_path_in_the_index_and_leaves_its_working_copy() {
     let temp = tempdir().unwrap();
 
     if !git_repo(temp.path()) {
@@ -605,21 +600,256 @@ fn restage_leaves_a_partially_staged_path_alone() {
 
     let drifted = write(&temp.path().join("drifted.toml"), DIRTY);
     let clean = write(&temp.path().join("clean.toml"), DIRTY);
+    let unstaged = format!("{DIRTY}bar={{path=\"y\"}}\n");
 
     git(temp.path(), &["add", "-A"]);
-    write(&drifted, &format!("{DIRTY}bar={{path=\"y\"}}\n"));
+    write(&drifted, &unstaged);
 
     formatter()
         .current_dir(temp.path())
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .args(["--staged", "--restage"])
         .assert()
         .success()
-        .stderr(predicates::str::contains("was not re-added to the index"));
+        .stderr(predicates::str::contains(
+            "drifted.toml has unstaged changes; formatted the staged content in the index and \
+             left the working tree alone",
+        ))
+        .stderr(predicates::str::contains("was not re-added").not());
 
+    assert_eq!(read(&clean), CLEAN);
     assert_eq!(show(temp.path(), ":clean.toml"), CLEAN);
-    assert_eq!(show(temp.path(), ":drifted.toml"), DIRTY);
+    assert_eq!(show(temp.path(), ":drifted.toml"), CLEAN);
+    assert_eq!(read(&drifted), unstaged);
+}
 
-    let _ = clean;
+fn isolated_git(dir: &Path, args: &[&str]) {
+    let status = StdCommand::new("git")
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .status()
+        .unwrap();
+
+    assert!(status.success(), "git {args:?} failed");
+}
+
+fn staged_check(dir: &Path) -> assert_cmd::assert::Assert {
+    formatter()
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args(["--staged", "--check"])
+        .assert()
+}
+
+#[test]
+fn staged_check_fails_on_a_dirty_blob_whose_working_copy_was_fixed() {
+    let temp = tempdir().unwrap();
+
+    if !git_repo(temp.path()) {
+        return;
+    }
+
+    let path = write(&temp.path().join("saved.toml"), DIRTY);
+
+    isolated_git(temp.path(), &["add", "saved.toml"]);
+    write(&path, CLEAN);
+
+    staged_check(temp.path())
+        .failure()
+        .code(1)
+        .stdout(predicates::str::contains("-foo={path=\"x\"}"))
+        .stdout(predicates::str::contains("+foo.path = \"x\""))
+        .stderr(predicates::str::contains(
+            "saved.toml has unstaged changes; checked the staged content",
+        ));
+
+    assert_eq!(read(&path), CLEAN);
+    assert_eq!(show(temp.path(), ":saved.toml"), DIRTY);
+}
+
+#[test]
+fn staged_check_passes_a_clean_blob_whose_working_copy_is_dirty() {
+    let temp = tempdir().unwrap();
+
+    if !git_repo(temp.path()) {
+        return;
+    }
+
+    let path = write(&temp.path().join("kept.toml"), CLEAN);
+
+    isolated_git(temp.path(), &["add", "kept.toml"]);
+    write(&path, DIRTY);
+
+    staged_check(temp.path()).success().stdout("");
+
+    assert_eq!(read(&path), DIRTY);
+}
+
+#[test]
+fn staged_list_different_names_a_dirty_blob_whose_working_copy_was_fixed() {
+    let temp = tempdir().unwrap();
+
+    if !git_repo(temp.path()) {
+        return;
+    }
+
+    let path = write(&temp.path().join("saved.toml"), DIRTY);
+
+    isolated_git(temp.path(), &["add", "saved.toml"]);
+    write(&path, CLEAN);
+
+    formatter()
+        .current_dir(temp.path())
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args(["--staged", "--list-different"])
+        .assert()
+        .failure()
+        .code(1)
+        .stdout(predicates::str::ends_with("saved.toml\n"));
+}
+
+#[test]
+fn restage_formats_a_dirty_blob_whose_working_copy_was_fixed() {
+    let temp = tempdir().unwrap();
+
+    if !git_repo(temp.path()) {
+        return;
+    }
+
+    let path = write(&temp.path().join("saved.toml"), DIRTY);
+
+    isolated_git(temp.path(), &["add", "saved.toml"]);
+    write(&path, CLEAN);
+
+    formatter()
+        .current_dir(temp.path())
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args(["--staged", "--restage"])
+        .assert()
+        .success();
+
+    let unstaged = StdCommand::new("git")
+        .args(["diff", "--name-only"])
+        .current_dir(temp.path())
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap();
+
+    assert_eq!(read(&path), CLEAN);
+    assert_eq!(show(temp.path(), ":saved.toml"), CLEAN);
+    assert_eq!(String::from_utf8(unstaged.stdout).unwrap(), "");
+}
+
+#[cfg(unix)]
+#[test]
+fn restage_keeps_the_executable_bit_of_a_drifted_blob() {
+    let temp = tempdir().unwrap();
+
+    if !git_repo(temp.path()) {
+        return;
+    }
+
+    let path = write(&temp.path().join("tool.toml"), DIRTY);
+
+    isolated_git(temp.path(), &["add", "tool.toml"]);
+    isolated_git(temp.path(), &["update-index", "--chmod=+x", "tool.toml"]);
+    write(&path, &format!("{DIRTY}bar=1\n"));
+
+    formatter()
+        .current_dir(temp.path())
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args(["--staged", "--restage"])
+        .assert()
+        .success();
+
+    let staged = StdCommand::new("git")
+        .args(["ls-files", "--stage", "tool.toml"])
+        .current_dir(temp.path())
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap();
+
+    assert!(
+        String::from_utf8(staged.stdout)
+            .unwrap()
+            .starts_with("100755 "),
+        "the index entry lost its mode"
+    );
+    assert_eq!(show(temp.path(), ":tool.toml"), CLEAN);
+}
+
+#[test]
+fn a_drifted_path_under_a_line_ending_conversion_is_refused() {
+    let temp = tempdir().unwrap();
+
+    if !git_repo(temp.path()) {
+        return;
+    }
+
+    write(
+        &temp.path().join(".gitattributes"),
+        "*.toml text eol=crlf\n",
+    );
+
+    let path = write(&temp.path().join("crlf.toml"), "foo={path=\"x\"}\r\n");
+
+    isolated_git(temp.path(), &["add", ".gitattributes", "crlf.toml"]);
+    write(&path, "foo={path=\"x\"}\r\nbar=1\r\n");
+
+    staged_check(temp.path())
+        .failure()
+        .code(2)
+        .stderr(predicates::str::contains("line-ending conversion"));
+
+    let json = formatter()
+        .current_dir(temp.path())
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args(["--staged", "--check", "--message-format", "json"])
+        .output()
+        .unwrap();
+
+    assert_eq!(json.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&json.stdout).contains("\"staged-content-converted\""),
+        "{}",
+        String::from_utf8_lossy(&json.stdout)
+    );
+}
+
+#[test]
+fn a_drifted_rust_blob_is_checked_at_its_own_path() {
+    needs_nightly!();
+
+    let temp = tempdir().unwrap();
+
+    if !git_repo(temp.path()) {
+        return;
+    }
+
+    write(
+        &temp.path().join("Cargo.toml"),
+        "[package]\nname = \"blob\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+
+    let path = write(&temp.path().join("src/lib.rs"), "pub async fn f( ) {}\n");
+
+    isolated_git(temp.path(), &["add", "src/lib.rs"]);
+    write(&path, "pub async fn f() {}\n");
+
+    staged_check(temp.path())
+        .failure()
+        .code(1)
+        .stdout(predicates::str::contains("-pub async fn f( ) {}"))
+        .stdout(predicates::str::contains("src/lib.rs"));
+
+    assert_eq!(read(&path), "pub async fn f() {}\n");
 }
 
 #[test]

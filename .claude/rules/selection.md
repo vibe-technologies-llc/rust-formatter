@@ -5,6 +5,7 @@ paths:
   - src/git.rs
   - src/watch.rs
   - src/hook.rs
+  - src/staged.rs
   - src/runner.rs
   - tests/selection_tests.rs
   - tests/watch_tests.rs
@@ -48,7 +49,25 @@ paths:
 - `git.rs` shells out to `git`: `--staged` / `--since REV` collect changed files (with
   `--diff-filter=ACMRT`), optionally through submodules; `--restage` re-adds only what this run
   wrote, in one `git add` per repository, chunked by pathspec limits. A file that also has unstaged
-  changes is not re-added (that would stage them too); it is reported as a warning.
+  changes is never `git add`ed (that would stage them too).
+- A drifted path is a selected path that is staged and whose working copy differs from the index
+  (`git diff --name-only` on the staged set); `Changed::drifted` / `GitPlan::drifted` carry them.
+  `staged.rs` decides what happens to one, by `staged::Drift`: under `--staged` with `--check` or
+  `--list-different` it is taken out of the plan and judged by its index blob; under `--staged
+  --restage` its blob is formatted and written back with `git hash-object -w --no-filters --stdin`
+  plus `git update-index --cacheinfo <mode> <oid> <path>` (mode kept from `ls-files --stage`), and
+  the working copy is left alone. Otherwise (plain `--staged`, every `--since`) the working copy is
+  formatted. The blob is formatted through `lib::format_buffer`, the same path `--stdin
+  --stdin-filepath` takes, so configuration and edition come from the real path; errors it reports
+  at `<stdin>` are relocated to that path. Writing the formatted blob was chosen over refusing
+  because the hook's job is to make the commit formatted, and the blob route never touches bytes
+  the user kept out of it.
+- A blob is only read for a regular-file entry (`100644`/`100755`). A drifted path with a `filter`
+  attribute, or whose working copy hashes differently with and without filters (`git hash-object`
+  vs `--no-filters`, i.e. a line-ending conversion applies), is refused with
+  `Error::StagedContentConverted` (`staged-content-converted`): its blob is not in the form the
+  formatter would see on disk. The drift warnings are built in `lib::plan` from the selected
+  drifted paths only, worded by the `Drift` they get.
 - `--watch` re-plans the original request on each debounced batch rather than feeding changed
   paths back in, because a file list bypasses gitignore; the cache makes untouched files hits. It
   ignores events for files the run itself just wrote (`lib::run_reporting`). A failure in one

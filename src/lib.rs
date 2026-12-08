@@ -24,6 +24,7 @@ pub mod rustfmt_config;
 pub mod selection;
 pub mod semver;
 pub mod settings;
+mod staged;
 mod toml_align;
 mod toml_directive;
 pub mod toml_fmt;
@@ -73,15 +74,26 @@ pub use versions::{
 pub fn format(options: &FormatterOptions) -> Result<FormatResult> {
     let streams = Streams::discard();
     let selector = options.selector()?;
-    let plan = plan(options, &selector)?;
-    runner::run_format_plan(plan, options, &selector, &streams)
+    let mut plan = plan(options, &selector)?;
+
+    let staged = staged::take(&mut plan, staged::Drift::of(options, false));
+    let mut result = runner::run_format_plan(plan, options, &selector, &streams)?;
+
+    if let Some(staged) = staged {
+        staged.settle(options, &mut result);
+    }
+    Ok(result)
 }
 
-/// Resolve what `options` selects without formatting anything.
 pub fn plan(options: &FormatterOptions, selector: &Selector) -> Result<Plan> {
     let mut plan = selection::resolve(&options.targets, &options.source, options.all, selector)?;
 
     runner::bind_workspaces(&mut plan, options);
+
+    let drift = staged::Drift::of(options, options.restage);
+    let warnings = staged::warnings(&plan, drift, options.check);
+
+    plan.warnings.extend(warnings);
     Ok(plan)
 }
 
@@ -205,6 +217,8 @@ fn execute(
     let explicit = plan.explicit;
     let git = plan.git.clone();
     let mut warnings = plan.warnings.clone();
+
+    let staged = staged::take(&mut plan, staged::Drift::of(options, options.restage));
     let mut result = runner::run_format_plan(plan, options, &selector, streams)?;
 
     written.extend(result.changed_paths().map(Path::to_path_buf));
@@ -216,6 +230,9 @@ fn execute(
             Ok(notes) => result.warnings.extend(notes),
             Err(err) => result.file_errors.push(err),
         }
+    }
+    if let Some(staged) = staged {
+        staged.settle(options, &mut result);
     }
     warnings.extend(result.warnings.iter().cloned());
 
@@ -393,6 +410,72 @@ fn run_stdin(options: &FormatterOptions, streams: &Streams<'_>) -> Result<i32> {
         .stdin_filepath
         .as_deref()
         .unwrap_or(Path::new("<stdin>"));
+    let buffer = format_buffer(&bytes, name, options.stdin_filepath.as_deref(), options)?;
+    let changed = buffer.product != bytes;
+
+    if options.message_format == MessageFormat::Json {
+        let diff = (options.check && changed).then(|| {
+            unified_diff(
+                name,
+                &buffer.original,
+                &buffer.formatted,
+                options.diff_context,
+            )
+        });
+
+        return report(
+            streams,
+            &Report {
+                files: vec![ReportFile {
+                    path: name,
+                    language: buffer.language,
+                    verdict: Some(if options.check && changed {
+                        Verdict::NeedsFormatting
+                    } else {
+                        Verdict::Formatted
+                    }),
+                    diff: diff.as_deref(),
+                }],
+                content: (!options.check).then_some(buffer.product.as_slice()),
+                warnings: &buffer.warnings,
+                versions: &buffer.versions,
+                selected: 1,
+                changed: usize::from(changed),
+                exit_code: i32::from(options.check && changed),
+                ..Report::new(ReportMode::Stdin)
+            },
+        );
+    }
+
+    if !options.quiet {
+        for warning in &buffer.warnings {
+            emitted(streams.note_line(warning))?;
+        }
+    }
+
+    if options.check {
+        return Ok(i32::from(changed));
+    }
+
+    emitted(streams.product_bytes(&buffer.product))?;
+    Ok(0)
+}
+
+pub(crate) struct FormattedBuffer {
+    pub(crate) language: Kind,
+    pub(crate) original: String,
+    pub(crate) formatted: String,
+    pub(crate) product: Vec<u8>,
+    pub(crate) warnings: Vec<String>,
+    pub(crate) versions: Vec<(PathBuf, VersionRecord)>,
+}
+
+pub(crate) fn format_buffer(
+    bytes: &[u8],
+    name: &Path,
+    filepath: Option<&Path>,
+    options: &FormatterOptions,
+) -> Result<FormattedBuffer> {
     let language = if detector::is_toml_path(name) {
         Kind::Toml
     } else {
@@ -400,31 +483,23 @@ fn run_stdin(options: &FormatterOptions, streams: &Streams<'_>) -> Result<i32> {
     };
 
     let mut resolved = options.clone();
-    // The name is reported as it was typed, but everything resolved *from* it --
-    // the owning manifest, the project's `rustfmt.toml` -- needs an absolute
-    // path to climb. Helix's `%{buffer_name}` is relative.
-    resolved.stdin_filepath = options.stdin_filepath.as_deref().map(detector::absolutize);
+
+    resolved.stdin_filepath = filepath.map(detector::absolutize);
     if language == Kind::Rust {
         resolved.edition = runner::stdin_edition(resolved.stdin_filepath.as_deref(), options);
     }
 
-    let mut warnings = Vec::new();
-
-    let mut source = runner::decode_source(&bytes, name)?;
+    let mut source = runner::decode_source(bytes, name)?;
 
     if language == Kind::Rust {
         source = source.with_newline_style(runner::stdin_newline_style(&resolved));
     }
 
     let output = runner::format_stdin(&source.text, language, &resolved)?;
-
-    warnings.extend(output.warnings);
-
-    let versions = output.versions;
-    let formatted = output.text;
+    let mut warnings = output.warnings;
 
     if language == Kind::Toml && resolved.toml_style.toml_version == TomlVersion::V1_0 {
-        warnings.extend(toml_1_0_issues(&formatted).into_iter().map(|issue| {
+        warnings.extend(toml_1_0_issues(&output.text).into_iter().map(|issue| {
             format!(
                 "warning: {}:{}:{}: {}",
                 name.display(),
@@ -436,55 +511,18 @@ fn run_stdin(options: &FormatterOptions, streams: &Streams<'_>) -> Result<i32> {
     }
 
     let product = match language {
-        Kind::Toml => runner::encode_toml_source(&formatted, &source, &resolved.toml_style),
-        Kind::Rust => runner::encode_source(&formatted, &source),
+        Kind::Toml => runner::encode_toml_source(&output.text, &source, &resolved.toml_style),
+        Kind::Rust => runner::encode_source(&output.text, &source),
     };
-    let original = source.text;
 
-    // rustfmt exits 0 for a `--check` on stdin even when it printed a diff, so
-    // the verdict has to come from comparing the bytes themselves.
-    let changed = product != bytes;
-
-    if options.message_format == MessageFormat::Json {
-        let diff = (options.check && changed)
-            .then(|| unified_diff(name, &original, &formatted, options.diff_context));
-
-        return report(
-            streams,
-            &Report {
-                files: vec![ReportFile {
-                    path: name,
-                    language,
-                    verdict: Some(if options.check && changed {
-                        Verdict::NeedsFormatting
-                    } else {
-                        Verdict::Formatted
-                    }),
-                    diff: diff.as_deref(),
-                }],
-                content: (!options.check).then_some(product.as_slice()),
-                warnings: &warnings,
-                versions: &versions,
-                selected: 1,
-                changed: usize::from(changed),
-                exit_code: i32::from(options.check && changed),
-                ..Report::new(ReportMode::Stdin)
-            },
-        );
-    }
-
-    if !options.quiet {
-        for warning in &warnings {
-            emitted(streams.note_line(warning))?;
-        }
-    }
-
-    if options.check {
-        return Ok(i32::from(changed));
-    }
-
-    emitted(streams.product_bytes(&product))?;
-    Ok(0)
+    Ok(FormattedBuffer {
+        language,
+        original: source.text,
+        formatted: output.text,
+        product,
+        warnings,
+        versions: output.versions,
+    })
 }
 
 /// `Streams` already swallows a closed pipe; anything left is a real failure to
