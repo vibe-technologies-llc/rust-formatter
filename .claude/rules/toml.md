@@ -56,10 +56,10 @@ Every rewrite consults the `Guard` so frozen regions stay untouched.
 
 ## Notes
 
-- `toml_edit`'s own regrouping is upstream behaviour. Tests compare comment order against
-  `tests/support::round_trip`, the `toml_edit`-only baseline, so it is not reported as a formatter
-  bug. Regions are compared against the source, and where `regroup_moves_a_region` holds the
-  property test requires the source back unchanged.
+- `toml_edit`'s own regrouping is upstream behaviour. Tests compare comment order and anchors
+  against the `toml_edit`-only round trip of the source, so it is not reported as a formatter bug.
+  Regions are compared against the source, and where `regroup_moves_a_region` holds
+  `support::oracle::check` requires the source back unchanged.
 - A dotted chain inside braces is never laid out as a table, so `dotted` is never unset on it.
   `for_each_leaf` walks to each line the chain writes and lays out only the leaf value, at the
   column after the whole path. `inline_decors` reads each line's decor off the path's last key,

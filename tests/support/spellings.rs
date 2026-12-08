@@ -24,13 +24,21 @@ pub fn parse_spellings(src: &str) -> Result<Vec<(String, String)>, toml_edit::To
     Ok(spellings(&src.parse::<DocumentMut>()?))
 }
 
-/// The spellings alone, sorted. A profile that reorders arrays or tables moves
-/// values on purpose, so the path-keyed sequence would report its own rule as a
-/// changed spelling.
-pub fn multiset(pairs: &[(String, String)]) -> Vec<String> {
-    let mut out: Vec<String> = pairs.iter().map(|(_, repr)| repr.clone()).collect();
+pub fn erase_indices(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    let mut rest = path;
 
-    out.sort();
+    while let Some(open) = rest.find('[') {
+        out.push_str(&rest[..=open]);
+        rest = &rest[open + 1..];
+
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+
+        if digits > 0 && rest[digits..].starts_with(']') {
+            rest = &rest[digits..];
+        }
+    }
+    out.push_str(rest);
     out
 }
 

@@ -9,7 +9,7 @@ use rust_formatter::{
     TrailingComma,
 };
 
-use super::styles::Profile;
+use super::{comments, styles::Profile};
 
 const KEY_POOL: &[&str] = &[
     "a",
@@ -28,8 +28,6 @@ const KEY_POOL: &[&str] = &[
     "quote\"d",
 ];
 
-/// Whitespace a key path or header may be padded with. Weighted towards none,
-/// so most generated documents stay conventional.
 const PAD_POOL: &[&str] = &["", "", "", "", " ", "  ", "\t"];
 
 const STRING_POOL: &[&str] = &[
@@ -70,9 +68,14 @@ const COMMENT_POOL: &[&str] = &[
     "key = \"looks like toml\"",
 ];
 
-/// Directive markers, rare enough that a generated document still exercises the
-/// layout rules around them. They land in trailing comments too, where they are
-/// inert, which is the other half of the rule worth checking.
+const UNICODE_WHITESPACE_COMMENT_POOL: &[&str] = &[
+    "\u{a0}no-break edges\u{a0}",
+    " \u{3000}ideographic",
+    "em space\u{2003}",
+    "\u{a0}",
+    "\u{2028}line separator",
+];
+
 const DIRECTIVE_POOL: &[&str] = &[
     " fmt: off",
     " fmt: on",
@@ -80,6 +83,73 @@ const DIRECTIVE_POOL: &[&str] = &[
     " taplo: fmt-on",
     " rust-formatter: fmt-off",
     " rust-formatter: fmt-on",
+];
+
+const CRATE_POOL: &[&str] = &[
+    "serde",
+    "tokio",
+    "anyhow",
+    "zzz",
+    "aaa",
+    "x8",
+    "x16",
+    "Bee",
+    "_x",
+    "rand_core",
+];
+
+const VERSION_POOL: &[&str] = &["1", "1.0.219", "0.3", "=2.1.0", "^0.4.1", "*"];
+
+const FEATURE_POOL: &[&str] = &["std", "derive", "full", "alloc", "dep:serde", "zz", "a"];
+
+const DEP_FIELDS: &[&str] = &[
+    "version",
+    "features",
+    "path",
+    "optional",
+    "default-features",
+    "git",
+    "package",
+    "workspace",
+];
+
+const PACKAGE_FIELDS: &[&str] = &[
+    "name",
+    "version",
+    "edition",
+    "description",
+    "authors",
+    "license",
+    "keywords",
+    "categories",
+    "readme",
+    "zzz",
+];
+
+const FEATURE_NAMES: &[&str] = &["default", "std", "full", "serde", "x16", "x8"];
+
+const WORKSPACE_FIELDS: &[&str] = &["members", "exclude", "default-members", "resolver"];
+
+const TARGET_FIELDS: &[&str] = &["name", "path", "test", "required-features"];
+
+const CARGO_ROOTS: &[&str] = &[
+    "package",
+    "lib",
+    "bin",
+    "example",
+    "test",
+    "bench",
+    "features",
+    "dependencies",
+    "dev-dependencies",
+    "build-dependencies",
+    "target",
+    "badges",
+    "lints",
+    "workspace",
+    "profile",
+    "patch",
+    "replace",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,6 +166,13 @@ pub struct GenKey {
 }
 
 impl GenKey {
+    fn bare(logical: &str) -> Self {
+        Self {
+            logical: logical.to_owned(),
+            style: KeyStyle::Bare,
+        }
+    }
+
     pub fn render(&self) -> String {
         match self.style {
             KeyStyle::Bare if is_bare_key(&self.logical) => self.logical.clone(),
@@ -125,14 +202,36 @@ pub enum IntStyle {
     Bin,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct Notes {
+    pub above: Option<String>,
+    pub after_value: Option<String>,
+    pub after_comma: Option<String>,
+}
+
+static NO_NOTES: Notes = Notes::NONE;
+
+impl Notes {
+    const NONE: Self = Self {
+        above: None,
+        after_value: None,
+        after_comma: None,
+    };
+
+    fn any(&self) -> bool {
+        self.above.is_some() || self.after_value.is_some() || self.after_comma.is_some()
+    }
+
+    fn follows_value(&self) -> bool {
+        self.after_value.is_some() || self.after_comma.is_some()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct InlineEntry {
-    pub key: GenKey,
+    pub path: Vec<GenKey>,
     pub value: GenValue,
-    pub above: Option<String>,
-    /// Comment between `=` and the value. Only legal where the entry already
-    /// spans lines, and the one comment position no generated document reached
-    /// before `expand_over_lines` was found to be dropping it.
+    pub notes: Notes,
     pub after_eq: Option<String>,
 }
 
@@ -147,13 +246,14 @@ pub enum GenValue {
         items: Vec<GenValue>,
         multiline: bool,
         trailing_comma: bool,
-        /// Own-line comment emitted before element `i` when `multiline`.
-        comments: Vec<Option<String>>,
+        notes: Vec<Notes>,
+        tail: Option<String>,
     },
     Inline {
         entries: Vec<InlineEntry>,
         multiline: bool,
         trailing_comma: bool,
+        tail: Option<String>,
     },
 }
 
@@ -163,6 +263,10 @@ impl GenValue {
 
         self.push(&mut out, depth);
         out
+    }
+
+    fn is_container(&self) -> bool {
+        matches!(self, Self::Array { .. } | Self::Inline { .. })
     }
 
     fn push(&self, out: &mut String, depth: usize) {
@@ -176,106 +280,163 @@ impl GenValue {
                 items,
                 multiline,
                 trailing_comma,
-                comments,
-            } => push_array(out, items, *multiline, *trailing_comma, comments, depth),
+                notes,
+                tail,
+            } => push_array(
+                out,
+                items,
+                Layout {
+                    multiline: *multiline,
+                    trailing_comma: *trailing_comma,
+                    tail: tail.as_ref(),
+                    depth,
+                },
+                notes,
+            ),
             GenValue::Inline {
                 entries,
                 multiline,
                 trailing_comma,
-            } => push_inline(out, entries, *multiline, *trailing_comma, depth),
+                tail,
+            } => push_inline(
+                out,
+                entries,
+                Layout {
+                    multiline: *multiline,
+                    trailing_comma: *trailing_comma,
+                    tail: tail.as_ref(),
+                    depth,
+                },
+            ),
         }
     }
 }
 
-fn push_array(
-    out: &mut String,
-    items: &[GenValue],
+#[derive(Clone, Copy)]
+struct Layout<'a> {
     multiline: bool,
     trailing_comma: bool,
-    comments: &[Option<String>],
+    tail: Option<&'a String>,
     depth: usize,
-) {
+}
+
+impl Layout<'_> {
+    fn pad(&self) -> String {
+        INDENT.repeat(self.depth + 1)
+    }
+
+    fn comma_after(&self, index: usize, len: usize) -> bool {
+        index + 1 < len || self.trailing_comma
+    }
+
+    fn close(&self, out: &mut String, has_items: bool, bracket: char) {
+        if self.multiline {
+            push_own_line(out, &self.pad(), self.tail);
+            if has_items || self.tail.is_some() {
+                out.push('\n');
+                out.push_str(&INDENT.repeat(self.depth));
+            }
+        }
+        out.push(bracket);
+    }
+}
+
+fn push_comment(out: &mut String, comment: &str) {
+    out.push_str(" #");
+    out.push_str(comment);
+}
+
+fn push_own_line(out: &mut String, pad: &str, comment: Option<&String>) {
+    if let Some(comment) = comment {
+        out.push('\n');
+        out.push_str(pad);
+        out.push('#');
+        out.push_str(comment);
+    }
+}
+
+fn push_separator(out: &mut String, layout: Layout<'_>, comma: bool, notes: &Notes) {
+    if layout.multiline
+        && let Some(comment) = &notes.after_value
+    {
+        push_comment(out, comment);
+        if comma {
+            out.push('\n');
+            out.push_str(&layout.pad());
+        }
+    }
+    if comma {
+        out.push(',');
+        if layout.multiline
+            && let Some(comment) = &notes.after_comma
+        {
+            push_comment(out, comment);
+        }
+    }
+}
+
+fn push_array(out: &mut String, items: &[GenValue], layout: Layout<'_>, notes: &[Notes]) {
     out.push('[');
 
-    let pad = INDENT.repeat(depth + 1);
+    let pad = layout.pad();
 
     for (index, item) in items.iter().enumerate() {
-        if multiline {
-            if let Some(Some(comment)) = comments.get(index) {
-                out.push('\n');
-                out.push_str(&pad);
-                out.push('#');
-                out.push_str(comment);
-            }
+        let note = notes.get(index).unwrap_or(&NO_NOTES);
+
+        if layout.multiline {
+            push_own_line(out, &pad, note.above.as_ref());
             out.push('\n');
             out.push_str(&pad);
         } else if index > 0 {
             out.push(' ');
         }
-        item.push(out, depth + 1);
-        if index + 1 < items.len() || trailing_comma {
-            out.push(',');
-        }
+        item.push(out, layout.depth + 1);
+        push_separator(out, layout, layout.comma_after(index, items.len()), note);
     }
-    if multiline && !items.is_empty() {
-        out.push('\n');
-        out.push_str(&INDENT.repeat(depth));
-    }
-    out.push(']');
+    layout.close(out, !items.is_empty(), ']');
 }
 
-fn push_inline(
-    out: &mut String,
-    entries: &[InlineEntry],
-    multiline: bool,
-    trailing_comma: bool,
-    depth: usize,
-) {
-    if entries.is_empty() {
+fn push_inline(out: &mut String, entries: &[InlineEntry], layout: Layout<'_>) {
+    if entries.is_empty() && !(layout.multiline && layout.tail.is_some()) {
         out.push_str("{}");
         return;
     }
 
     out.push('{');
 
-    let pad = INDENT.repeat(depth + 1);
+    let pad = layout.pad();
 
     for (index, entry) in entries.iter().enumerate() {
-        if multiline {
-            if let Some(comment) = &entry.above {
-                out.push('\n');
-                out.push_str(&pad);
-                out.push('#');
-                out.push_str(comment);
-            }
+        if layout.multiline {
+            push_own_line(out, &pad, entry.notes.above.as_ref());
             out.push('\n');
             out.push_str(&pad);
         } else {
             out.push(' ');
         }
-        out.push_str(&entry.key.render());
+        out.push_str(&render_path(&entry.path, &KeyPad::default()));
         out.push_str(" =");
-        match (&entry.after_eq, multiline) {
+        match (&entry.after_eq, layout.multiline) {
             (Some(comment), true) => {
-                out.push_str(" #");
-                out.push_str(comment);
+                push_comment(out, comment);
                 out.push('\n');
                 out.push_str(&pad);
             }
             _ => out.push(' '),
         }
-        entry.value.push(out, depth + 1);
-        if index + 1 < entries.len() || trailing_comma {
-            out.push(',');
-        }
+        entry.value.push(out, layout.depth + 1);
+        push_separator(
+            out,
+            layout,
+            layout.comma_after(index, entries.len()),
+            &entry.notes,
+        );
     }
-    if multiline {
-        out.push('\n');
-        out.push_str(&INDENT.repeat(depth));
+    if layout.multiline {
+        layout.close(out, true, '}');
     } else {
-        out.push(' ');
+        out.push_str(" }");
     }
-    out.push('}');
 }
 
 const INDENT: &str = "    ";
@@ -305,8 +466,6 @@ impl Lead {
     }
 }
 
-/// Whitespace TOML allows inside a key path and inside a header's brackets,
-/// and which the formatter is expected to remove.
 #[derive(Clone, Debug, Default)]
 pub struct KeyPad {
     pub before_dot: String,
@@ -388,6 +547,207 @@ impl GenDoc {
         }
         out
     }
+
+    pub fn interleaves_headers(&self) -> bool {
+        let headers: Vec<Vec<&str>> = self
+            .items
+            .iter()
+            .filter_map(|item| match &item.body {
+                Body::Table { header, .. } => {
+                    Some(header.iter().map(|key| key.logical.as_str()).collect())
+                }
+                Body::Pair(_) => None,
+            })
+            .collect();
+        let shared = |one: &[&str], other: &[&str]| {
+            one.iter()
+                .zip(other)
+                .take_while(|(left, right)| left == right)
+                .count()
+        };
+
+        (0..headers.len()).any(|first| {
+            (first + 2..headers.len()).any(|last| {
+                let common = shared(&headers[first], &headers[last]);
+
+                common > 0
+                    && headers[first + 1..last]
+                        .iter()
+                        .any(|between| shared(&headers[first], between) < common)
+            })
+        })
+    }
+
+    pub fn interleaves_dotted_keys_in_braces(&self) -> bool {
+        self.items.iter().any(|item| match &item.body {
+            Body::Pair(pair) => value_interleaves_dotted_keys(&pair.value),
+            Body::Table { pairs, .. } => pairs
+                .iter()
+                .any(|pair| value_interleaves_dotted_keys(&pair.value)),
+        })
+    }
+
+    pub fn shapes(&self) -> BTreeSet<Shape> {
+        let mut shapes = BTreeSet::new();
+
+        for item in &self.items {
+            match &item.body {
+                Body::Pair(pair) => value_shapes(&pair.value, &mut shapes),
+                Body::Table { header, pairs, .. } => {
+                    let cargo = is_cargo_header(header);
+                    let deps = is_dependency_header(header);
+
+                    if cargo {
+                        shapes.insert(Shape::CargoTableName);
+                    }
+                    for pair in pairs {
+                        if deps && is_cargo_conventions_candidate(pair) {
+                            shapes.insert(Shape::CargoConventionsCandidate);
+                        }
+                        value_shapes(&pair.value, &mut shapes);
+                    }
+                }
+            }
+        }
+
+        let unicode_edge =
+            |ch: Option<char>| ch.is_some_and(|ch| ch.is_whitespace() && !ch.is_ascii());
+
+        if comments::comments(&self.render())
+            .iter()
+            .any(|body| unicode_edge(body.chars().next()) || unicode_edge(body.chars().last()))
+        {
+            shapes.insert(Shape::UnicodeWhitespaceComment);
+        }
+        shapes
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Shape {
+    CommentAfterValue,
+    CommentAfterComma,
+    CommentBeforeClose,
+    CommentAfterNestedClose,
+    DottedKeyInBraces,
+    SingleKeyInlineWithComment,
+    CargoTableName,
+    CargoConventionsCandidate,
+    UnicodeWhitespaceComment,
+}
+
+impl Shape {
+    pub const ALL: [Self; 9] = [
+        Self::CommentAfterValue,
+        Self::CommentAfterComma,
+        Self::CommentBeforeClose,
+        Self::CommentAfterNestedClose,
+        Self::DottedKeyInBraces,
+        Self::SingleKeyInlineWithComment,
+        Self::CargoTableName,
+        Self::CargoConventionsCandidate,
+        Self::UnicodeWhitespaceComment,
+    ];
+}
+
+fn value_interleaves_dotted_keys(value: &GenValue) -> bool {
+    match value {
+        GenValue::Array { items, .. } => items.iter().any(value_interleaves_dotted_keys),
+        GenValue::Inline { entries, .. } => {
+            let heads: Vec<&str> = entries
+                .iter()
+                .map(|entry| entry.path[0].logical.as_str())
+                .collect();
+            let interleaved = (0..heads.len()).any(|first| {
+                (first + 2..heads.len()).any(|last| {
+                    heads[first] == heads[last]
+                        && heads[first + 1..last]
+                            .iter()
+                            .any(|head| *head != heads[first])
+                })
+            });
+
+            interleaved
+                || entries
+                    .iter()
+                    .any(|entry| value_interleaves_dotted_keys(&entry.value))
+        }
+        _ => false,
+    }
+}
+
+fn note_shapes(notes: &Notes, value: &GenValue, shapes: &mut BTreeSet<Shape>) {
+    if notes.after_value.is_some() {
+        shapes.insert(Shape::CommentAfterValue);
+    }
+    if notes.after_comma.is_some() {
+        shapes.insert(Shape::CommentAfterComma);
+    }
+    if notes.follows_value() && value.is_container() {
+        shapes.insert(Shape::CommentAfterNestedClose);
+    }
+}
+
+fn value_shapes(value: &GenValue, shapes: &mut BTreeSet<Shape>) {
+    match value {
+        GenValue::Array {
+            items, notes, tail, ..
+        } => {
+            if tail.is_some() {
+                shapes.insert(Shape::CommentBeforeClose);
+            }
+            for (item, notes) in items.iter().zip(notes) {
+                note_shapes(notes, item, shapes);
+                value_shapes(item, shapes);
+            }
+        }
+        GenValue::Inline { entries, tail, .. } => {
+            if tail.is_some() {
+                shapes.insert(Shape::CommentBeforeClose);
+            }
+            if let [entry] = entries.as_slice()
+                && (entry.notes.any() || entry.after_eq.is_some() || tail.is_some())
+            {
+                shapes.insert(Shape::SingleKeyInlineWithComment);
+            }
+            for entry in entries {
+                if entry.path.len() > 1 {
+                    shapes.insert(Shape::DottedKeyInBraces);
+                }
+                note_shapes(&entry.notes, &entry.value, shapes);
+                value_shapes(&entry.value, shapes);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_cargo_header(header: &[GenKey]) -> bool {
+    header
+        .first()
+        .is_some_and(|key| CARGO_ROOTS.contains(&key.logical.as_str()))
+}
+
+fn is_dependency_header(header: &[GenKey]) -> bool {
+    header.last().is_some_and(|key| {
+        matches!(
+            key.logical.as_str(),
+            "dependencies" | "dev-dependencies" | "build-dependencies"
+        )
+    })
+}
+
+fn is_cargo_conventions_candidate(pair: &Pair) -> bool {
+    let GenValue::Inline { entries, .. } = &pair.value else {
+        return false;
+    };
+
+    pair.path.len() == 1
+        && matches!(
+            entries.as_slice(),
+            [InlineEntry { path, value: GenValue::Str(..), .. }]
+                if path.len() == 1 && path[0].logical == "version"
+        )
 }
 
 fn render_pair(pair: &Pair, out: &mut String) {
@@ -399,8 +759,7 @@ fn render_pair(pair: &Pair, out: &mut String) {
 
 fn push_trailing(trailing: Option<&String>, out: &mut String) {
     if let Some(comment) = trailing {
-        out.push_str(" #");
-        out.push_str(comment);
+        push_comment(out, comment);
     }
     out.push('\n');
 }
@@ -426,8 +785,6 @@ fn is_bare_key(key: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// TOML literal strings have no escapes at all, so anything containing the
-/// delimiter or a newline has to fall back to a basic string.
 fn can_be_literal(text: &str) -> bool {
     !text.contains('\'') && !text.contains('\n') && !text.contains('\r')
 }
@@ -438,8 +795,6 @@ fn render_string(text: &str, style: StrStyle) -> String {
         StrStyle::MlLiteral if can_be_literal(text) && !text.ends_with('\'') => {
             format!("'''\n{text}'''")
         }
-        // Escaping every quote and backslash is always legal inside `"""`, and
-        // sidesteps the delimiter-abutting rules entirely.
         StrStyle::MlBasic => format!(
             "\"\"\"\n{}\"\"\"",
             text.replace('\\', "\\\\").replace('"', "\\\"")
@@ -461,7 +816,6 @@ fn render_int(value: i64, style: IntStyle) -> String {
                 .collect();
             format!("{}{}", if value < 0 { "-" } else { "" }, grouped.join("_"))
         }
-        // TOML forbids a sign on a radix-prefixed integer.
         IntStyle::Hex if value >= 0 => format!("0x{value:X}"),
         IntStyle::Oct if value >= 0 => format!("0o{value:o}"),
         IntStyle::Bin if value >= 0 => format!("0b{value:b}"),
@@ -490,8 +844,6 @@ fn render_basic_string(text: &str) -> String {
     out
 }
 
-/// TOML floats need a fractional part or an exponent; Rust's `{:?}` keeps the
-/// shortest round-tripping form and always emits one of the two.
 fn render_float(value: f64) -> String {
     if value.is_nan() {
         return "nan".to_owned();
@@ -518,17 +870,11 @@ enum Claim {
 #[derive(Default)]
 struct Namespace {
     claim: Option<Claim>,
-    /// Brought into existence as the prefix of a dotted key. TOML forbids a
-    /// later `[header]` from reopening such a table, but further dotted keys
-    /// may keep extending it.
     dotted: bool,
     children: BTreeMap<String, Namespace>,
 }
 
 impl Namespace {
-    /// Reserve `path`, or report that TOML would reject the definition. Every
-    /// generated document is filtered through this, so the generator can draw
-    /// colliding names from a small pool without emitting invalid TOML.
     fn claim(&mut self, path: &[GenKey], kind: Claim) -> bool {
         let Some((last, parents)) = path.split_last() else {
             return false;
@@ -600,51 +946,86 @@ fn sanitize_value(value: GenValue) -> GenValue {
             items,
             multiline,
             trailing_comma,
-            mut comments,
+            mut notes,
+            tail,
         } => {
             let items: Vec<GenValue> = items.into_iter().map(sanitize_value).collect();
 
-            comments.resize(items.len(), None);
+            notes.resize(items.len(), Notes::NONE);
+            if !multiline {
+                notes.fill(Notes::NONE);
+            }
             GenValue::Array {
                 trailing_comma: trailing_comma && !items.is_empty(),
                 items,
                 multiline,
-                comments,
+                notes,
+                tail: tail.filter(|_| multiline),
             }
         }
         GenValue::Inline {
             entries,
             multiline,
             trailing_comma,
+            tail,
         } => {
-            let mut seen = BTreeSet::new();
+            let mut namespace = Namespace::default();
             let mut kept = Vec::new();
 
             for entry in entries {
-                if seen.insert(entry.key.logical.clone()) {
+                if namespace.claim(&entry.path, Claim::Value) {
                     kept.push(InlineEntry {
                         value: sanitize_value(entry.value),
-                        ..entry
+                        notes: if multiline { entry.notes } else { Notes::NONE },
+                        after_eq: entry.after_eq.filter(|_| multiline),
+                        path: entry.path,
                     });
                 }
             }
+
+            let grouped = avoid_open_bugs_in_dotted_groups(&mut kept);
+
             GenValue::Inline {
                 trailing_comma: trailing_comma && !kept.is_empty(),
                 entries: kept,
                 multiline,
+                tail: tail.filter(|_| multiline && !grouped),
             }
         }
         other => other,
     }
 }
 
+fn avoid_open_bugs_in_dotted_groups(entries: &mut Vec<InlineEntry>) -> bool {
+    let mut heads: BTreeMap<String, usize> = BTreeMap::new();
+
+    for entry in entries.iter().filter(|entry| entry.path.len() > 1) {
+        *heads.entry(entry.path[0].logical.clone()).or_default() += 1;
+    }
+
+    let in_group = |entry: &InlineEntry| {
+        entry.path.len() > 1
+            && heads
+                .get(&entry.path[0].logical)
+                .is_some_and(|count| *count > 1)
+    };
+    let single_key_table =
+        |value: &GenValue| matches!(value, GenValue::Inline { entries, .. } if entries.len() == 1);
+
+    entries.retain(|entry| !(in_group(entry) && single_key_table(&entry.value)));
+    for entry in entries.iter_mut() {
+        if in_group(entry) {
+            entry.notes.after_value = None;
+            entry.notes.after_comma = None;
+        }
+    }
+    entries.iter().any(in_group)
+}
+
 fn sanitize(doc: GenDoc) -> GenDoc {
     let mut namespace = Namespace::default();
     let mut items = Vec::new();
 
-    // A bare key/value pair written after a `[table]` header belongs to that
-    // table, not to the document root. Emitting every top-level pair before the
-    // first header is what makes the rendered document mean what the tree says.
     let (pairs, tables): (Vec<Item>, Vec<Item>) = doc
         .items
         .into_iter()
@@ -679,9 +1060,7 @@ fn sanitize(doc: GenDoc) -> GenDoc {
                 if !namespace.claim(&header, kind) {
                     continue;
                 }
-                // Each `[[header]]` element is an independent namespace, and no
-                // `[header.sub]` can reach into one, so its keys are scoped
-                // locally. A plain `[header]` shares the document namespace.
+
                 let pairs = if array_of_tables {
                     sanitize_pairs(pairs, &mut Namespace::default(), &[])
                 } else {
@@ -733,10 +1112,6 @@ fn arb_path() -> impl Strategy<Value = Vec<GenKey>> {
     ]
 }
 
-/// Mixes short atoms with lengths that straddle the formatter's 100-column
-/// array wrap, so both the inline and wrapped paths are exercised. The wide
-/// band costs two columns per character, so its character count and its width
-/// straddle the wrap at different lengths.
 fn arb_text() -> impl Strategy<Value = String> {
     prop_oneof![
         7 => prop::sample::select(STRING_POOL).prop_map(str::to_owned),
@@ -746,17 +1121,17 @@ fn arb_text() -> impl Strategy<Value = String> {
     ]
 }
 
+fn arb_str_style() -> impl Strategy<Value = StrStyle> {
+    prop_oneof![
+        6 => Just(StrStyle::Basic),
+        3 => Just(StrStyle::Literal),
+        1 => Just(StrStyle::MlBasic),
+        1 => Just(StrStyle::MlLiteral),
+    ]
+}
+
 fn arb_string() -> impl Strategy<Value = GenValue> {
-    (
-        arb_text(),
-        prop_oneof![
-            6 => Just(StrStyle::Basic),
-            3 => Just(StrStyle::Literal),
-            1 => Just(StrStyle::MlBasic),
-            1 => Just(StrStyle::MlLiteral),
-        ],
-    )
-        .prop_map(|(text, style)| GenValue::Str(text, style))
+    (arb_text(), arb_str_style()).prop_map(|(text, style)| GenValue::Str(text, style))
 }
 
 fn arb_int() -> impl Strategy<Value = GenValue> {
@@ -780,9 +1155,89 @@ fn arb_int() -> impl Strategy<Value = GenValue> {
 fn arb_comment() -> impl Strategy<Value = String> {
     prop_oneof![
         12 => prop::sample::select(COMMENT_POOL),
+        3 => prop::sample::select(UNICODE_WHITESPACE_COMMENT_POOL),
         1 => prop::sample::select(DIRECTIVE_POOL),
     ]
     .prop_map(str::to_owned)
+}
+
+fn arb_note(probability: f64) -> impl Strategy<Value = Option<String>> {
+    prop::option::weighted(probability, arb_comment())
+}
+
+fn arb_notes() -> impl Strategy<Value = Notes> {
+    (arb_note(0.25), arb_note(0.15), arb_note(0.15)).prop_map(
+        |(above, after_value, after_comma)| Notes {
+            above,
+            after_value,
+            after_comma,
+        },
+    )
+}
+
+fn arb_array_of(
+    items: impl Strategy<Value = Vec<GenValue>>,
+    multiline: f64,
+) -> impl Strategy<Value = GenValue> {
+    (
+        items,
+        prop::bool::weighted(multiline),
+        prop::bool::weighted(0.3),
+        arb_note(0.2),
+    )
+        .prop_flat_map(|(items, multiline, trailing_comma, tail)| {
+            let len = items.len();
+            (
+                Just(items),
+                Just(multiline),
+                Just(trailing_comma),
+                prop::collection::vec(arb_notes(), len),
+                Just(tail),
+            )
+        })
+        .prop_map(
+            |(items, multiline, trailing_comma, notes, tail)| GenValue::Array {
+                items,
+                multiline,
+                trailing_comma,
+                notes,
+                tail,
+            },
+        )
+}
+
+fn arb_inline_of(
+    entries: impl Strategy<Value = Vec<InlineEntry>>,
+    multiline: f64,
+) -> impl Strategy<Value = GenValue> {
+    (
+        entries,
+        prop::bool::weighted(multiline),
+        prop::bool::weighted(0.25),
+        arb_note(0.2),
+    )
+        .prop_map(
+            |(entries, multiline, trailing_comma, tail)| GenValue::Inline {
+                entries,
+                multiline,
+                trailing_comma,
+                tail,
+            },
+        )
+}
+
+fn arb_entry_with(
+    path: impl Strategy<Value = Vec<GenKey>>,
+    value: impl Strategy<Value = GenValue>,
+) -> impl Strategy<Value = InlineEntry> {
+    (path, value, arb_notes(), arb_note(0.15)).prop_map(|(path, value, notes, after_eq)| {
+        InlineEntry {
+            path,
+            value,
+            notes,
+            after_eq,
+        }
+    })
 }
 
 fn arb_value() -> impl Strategy<Value = GenValue> {
@@ -801,55 +1256,21 @@ fn arb_value() -> impl Strategy<Value = GenValue> {
     ];
 
     leaf.prop_recursive(3, 32, 6, |inner| {
-        let array = (
+        let array = arb_array_of(
             prop_oneof![
                 3 => prop::collection::vec(inner.clone(), 0..5),
                 1 => prop::collection::vec(inner.clone(), 8..16),
             ],
-            prop::bool::weighted(0.3),
-            prop::bool::weighted(0.3),
-        )
-            .prop_flat_map(|(items, multiline, trailing_comma)| {
-                let len = items.len();
-                (
-                    Just(items),
-                    Just(multiline),
-                    Just(trailing_comma),
-                    prop::collection::vec(prop::option::weighted(0.3, arb_comment()), len),
-                )
-            })
-            .prop_map(
-                |(items, multiline, trailing_comma, comments)| GenValue::Array {
-                    items,
-                    multiline,
-                    trailing_comma,
-                    comments,
-                },
-            );
-
-        let entry = (
-            arb_key(),
-            inner,
-            prop::option::weighted(0.3, arb_comment()),
-            prop::option::weighted(0.3, arb_comment()),
-        )
-            .prop_map(|(key, value, above, after_eq)| InlineEntry {
-                key,
-                value,
-                above,
-                after_eq,
-            });
-
-        let inline = (
-            prop::collection::vec(entry, 0..4),
-            prop::bool::weighted(0.3),
-            prop::bool::weighted(0.25),
-        )
-            .prop_map(|(entries, multiline, trailing_comma)| GenValue::Inline {
-                entries,
-                multiline,
-                trailing_comma,
-            });
+            0.35,
+        );
+        let inline = arb_inline_of(
+            prop_oneof![
+                1 => prop::collection::vec(arb_entry_with(arb_path(), inner.clone()), 0..1),
+                3 => prop::collection::vec(arb_entry_with(arb_path(), inner.clone()), 1..2),
+                3 => prop::collection::vec(arb_entry_with(arb_path(), inner), 2..4),
+            ],
+            0.35,
+        );
 
         prop_oneof![2 => array, 1 => inline]
     })
@@ -882,21 +1303,178 @@ fn arb_pad() -> impl Strategy<Value = KeyPad> {
     })
 }
 
-fn arb_pair() -> impl Strategy<Value = Pair> {
-    (
-        arb_lead(),
-        arb_path(),
-        arb_pad(),
-        arb_value(),
-        arb_trailing(),
-    )
-        .prop_map(|(lead, path, pad, value, trailing)| Pair {
+fn arb_pair_with(
+    path: impl Strategy<Value = Vec<GenKey>>,
+    value: impl Strategy<Value = GenValue>,
+) -> impl Strategy<Value = Pair> {
+    (arb_lead(), path, arb_pad(), value, arb_trailing()).prop_map(
+        |(lead, path, pad, value, trailing)| Pair {
             lead,
             path,
             pad,
             value,
             trailing,
+        },
+    )
+}
+
+fn arb_pair() -> impl Strategy<Value = Pair> {
+    arb_pair_with(arb_path(), arb_value())
+}
+
+fn key_of(pool: &'static [&'static str]) -> impl Strategy<Value = GenKey> {
+    prop::sample::select(pool).prop_map(GenKey::bare)
+}
+
+fn arb_plain_string(pool: &'static [&'static str]) -> impl Strategy<Value = GenValue> {
+    (prop::sample::select(pool), arb_str_style())
+        .prop_map(|(text, style)| GenValue::Str(text.to_owned(), style))
+}
+
+fn arb_string_array(pool: &'static [&'static str]) -> impl Strategy<Value = GenValue> {
+    arb_array_of(prop::collection::vec(arb_plain_string(pool), 0..5), 0.4)
+}
+
+fn arb_field_value(field: &str) -> BoxedStrategy<GenValue> {
+    match field {
+        "version" => arb_plain_string(VERSION_POOL).boxed(),
+        "features" | "keywords" | "categories" | "authors" | "required-features" => {
+            arb_string_array(FEATURE_POOL).boxed()
+        }
+        "members" | "exclude" | "default-members" => arb_string_array(CRATE_POOL).boxed(),
+        "optional" | "default-features" | "workspace" | "test" => {
+            any::<bool>().prop_map(GenValue::Bool).boxed()
+        }
+        _ => arb_plain_string(CRATE_POOL).boxed(),
+    }
+}
+
+fn arb_fields(
+    pool: &'static [&'static str],
+) -> impl Strategy<Value = Vec<(&'static str, GenValue)>> {
+    prop::sample::subsequence(pool, 1..4)
+        .prop_shuffle()
+        .prop_flat_map(|fields| {
+            fields
+                .into_iter()
+                .map(|field| arb_field_value(field).prop_map(move |value| (field, value)))
+                .collect::<Vec<_>>()
         })
+}
+
+fn arb_dep_inline() -> impl Strategy<Value = GenValue> {
+    let version_only = arb_entry_with(
+        Just(vec![GenKey::bare("version")]),
+        arb_field_value("version"),
+    )
+    .prop_map(|entry| vec![entry]);
+    let fields = arb_fields(DEP_FIELDS).prop_flat_map(|fields| {
+        fields
+            .into_iter()
+            .map(|(field, value)| arb_entry_with(Just(vec![GenKey::bare(field)]), Just(value)))
+            .collect::<Vec<_>>()
+    });
+
+    arb_inline_of(prop_oneof![3 => version_only, 4 => fields], 0.4)
+}
+
+fn arb_dep_pair() -> impl Strategy<Value = Pair> {
+    let whole = (
+        key_of(CRATE_POOL).prop_map(|key| vec![key]),
+        prop_oneof![
+            3 => arb_field_value("version"),
+            5 => arb_dep_inline(),
+        ],
+    );
+    let dotted =
+        (key_of(CRATE_POOL), prop::sample::select(DEP_FIELDS)).prop_flat_map(|(name, field)| {
+            (
+                Just(vec![name, GenKey::bare(field)]),
+                arb_field_value(field),
+            )
+        });
+
+    prop_oneof![4 => whole, 1 => dotted].prop_flat_map(|(path, value)| {
+        arb_pair_with(Just(path), Just(value)).prop_map(|pair| Pair {
+            pad: KeyPad::default(),
+            ..pair
+        })
+    })
+}
+
+fn arb_field_pair(pool: &'static [&'static str]) -> impl Strategy<Value = Pair> {
+    prop::sample::select(pool).prop_flat_map(|field| {
+        arb_pair_with(Just(vec![GenKey::bare(field)]), arb_field_value(field)).prop_map(|pair| {
+            Pair {
+                pad: KeyPad::default(),
+                ..pair
+            }
+        })
+    })
+}
+
+fn arb_feature_pair() -> impl Strategy<Value = Pair> {
+    key_of(FEATURE_NAMES).prop_flat_map(|key| {
+        arb_pair_with(Just(vec![key]), arb_string_array(FEATURE_POOL)).prop_map(|pair| Pair {
+            pad: KeyPad::default(),
+            ..pair
+        })
+    })
+}
+
+fn header(segments: &[&str]) -> Vec<GenKey> {
+    segments
+        .iter()
+        .map(|segment| GenKey {
+            logical: (*segment).to_owned(),
+            style: if is_bare_key(segment) {
+                KeyStyle::Bare
+            } else {
+                KeyStyle::Literal
+            },
+        })
+        .collect()
+}
+
+fn cargo_table(
+    headers: &'static [&'static [&'static str]],
+    array_of_tables: bool,
+    pairs: impl Strategy<Value = Pair>,
+) -> impl Strategy<Value = Body> {
+    (
+        prop::sample::select(headers),
+        arb_trailing(),
+        prop::collection::vec(pairs, 0..6),
+    )
+        .prop_map(move |(segments, trailing, pairs)| Body::Table {
+            header: header(segments),
+            pad: KeyPad::default(),
+            array_of_tables,
+            trailing,
+            pairs,
+        })
+}
+
+fn arb_cargo_table() -> impl Strategy<Value = Body> {
+    prop_oneof![
+        6 => cargo_table(
+            &[
+                &["dependencies"],
+                &["dev-dependencies"],
+                &["build-dependencies"],
+                &["workspace", "dependencies"],
+                &["target", "cfg(unix)", "dependencies"],
+                &["patch", "crates-io"],
+            ],
+            false,
+            arb_dep_pair(),
+        ),
+        2 => cargo_table(&[&["package"], &["workspace", "package"]], false, arb_field_pair(PACKAGE_FIELDS)),
+        2 => cargo_table(&[&["features"]], false, arb_feature_pair()),
+        1 => cargo_table(&[&["workspace"]], false, arb_field_pair(WORKSPACE_FIELDS)),
+        2 => cargo_table(&[&["bin"], &["example"], &["test"], &["bench"]], true, arb_field_pair(TARGET_FIELDS)),
+        1 => cargo_table(&[&["lib"], &["profile", "release"], &["lints", "rust"], &["badges"]], false, arb_pair()),
+    ]
 }
 
 fn arb_item() -> impl Strategy<Value = Item> {
@@ -919,7 +1497,11 @@ fn arb_item() -> impl Strategy<Value = Item> {
 
     (
         arb_lead(),
-        prop_oneof![arb_pair().prop_map(Body::Pair), table],
+        prop_oneof![
+            3 => arb_pair().prop_map(Body::Pair),
+            3 => table,
+            3 => arb_cargo_table(),
+        ],
     )
         .prop_map(|(lead, body)| Item { lead, body })
 }
@@ -939,14 +1521,17 @@ pub fn arb_doc() -> impl Strategy<Value = GenDoc> {
         })
 }
 
-/// A style drawn from the whole option surface rather than from the seven
-/// shipped presets, which between them leave most of the space untouched: none
-/// crosses `compact`/`expand` with a narrow width or a tab indent.
-///
-/// `cargo_conventions` stays off -- it rewrites a dependency table to a string
-/// on purpose, so guarantee 2 does not hold under it and no value-tree
-/// comparison would survive.
 pub fn arb_style() -> impl Strategy<Value = Profile> {
+    arb_style_with(prop::bool::weighted(0.2))
+}
+
+pub fn arb_cargo_conventions_style() -> impl Strategy<Value = Profile> {
+    arb_style_with(Just(true))
+}
+
+fn arb_style_with(
+    cargo_conventions: impl Strategy<Value = bool>,
+) -> impl Strategy<Value = Profile> {
     let shape = (
         arb_indent(),
         arb_width(),
@@ -963,6 +1548,7 @@ pub fn arb_style() -> impl Strategy<Value = Profile> {
         any::<bool>(),
         0usize..4,
         prop::collection::vec(any::<bool>(), 14),
+        cargo_conventions,
     );
 
     (shape, flags).prop_map(|(shape, flags)| {
@@ -977,10 +1563,9 @@ pub fn arb_style() -> impl Strategy<Value = Profile> {
             inline_table_spacing,
             package_order,
         ) = shape;
-        let (directives, blank_line_before_tables, max_blank_lines, bits) = flags;
+        let (directives, blank_line_before_tables, max_blank_lines, bits, cargo_conventions) =
+            flags;
 
-        // The two combinations `validate` rejects, so a generated style is
-        // always one a user could actually ask for on the command line.
         let inline_tables =
             if toml_version == TomlVersion::V1_0 && inline_tables == InlineTableStyle::Expand {
                 InlineTableStyle::Auto
@@ -1016,7 +1601,7 @@ pub fn arb_style() -> impl Strategy<Value = Profile> {
             sort_keys: bits[12],
             sort_grouped,
             package_order,
-            cargo_conventions: false,
+            cargo_conventions,
         };
         Profile {
             name: format!("{style:?}"),
@@ -1034,9 +1619,6 @@ fn arb_indent() -> impl Strategy<Value = TomlIndent> {
     ]
 }
 
-/// Weighted onto the widths that decide a wrap for the generator's own value
-/// lengths, with the degenerate ends kept because every container has to wrap
-/// at 1 and none at 400.
 fn arb_width() -> impl Strategy<Value = usize> {
     prop_oneof![
         1 => Just(1usize),

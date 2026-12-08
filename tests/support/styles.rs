@@ -3,7 +3,7 @@ use rust_formatter::{
     TrailingComma, settings,
 };
 
-use super::{comments, presets::TOML_PRESETS, spellings, toml_tree::Tree};
+use super::{presets::TOML_PRESETS, toml_tree::Tree};
 
 pub struct Profile {
     pub name: String,
@@ -27,26 +27,6 @@ impl Profile {
 
     pub fn normalize(&self, tree: &Tree) -> Tree {
         tree.normalized(self.reorders_arrays(), self.reorders())
-    }
-
-    pub fn comment_view(&self, src: &str) -> Vec<String> {
-        let mut list = comments::normalized(src);
-
-        if self.reorders() {
-            list.sort();
-        }
-        list
-    }
-
-    pub fn spelling_view(&self, pairs: &[(String, String)]) -> Vec<String> {
-        if self.reorders() || self.reorders_arrays() {
-            spellings::multiset(pairs)
-        } else {
-            pairs
-                .iter()
-                .map(|(path, repr)| format!("{path} = {repr}"))
-                .collect()
-        }
     }
 }
 

@@ -44,11 +44,28 @@ paths:
 - `tests/fixtures/encoding/**` and `tests/expected/encoding/**` are `-text` in `.gitattributes`:
   they pin BOM/CRLF/lone-CR bytes, so never let an editor or `eol` rule normalize them.
 - `property_tests.rs` checks the TOML guarantees over generated documents (`support::generator`)
-  under every preset and random styles (`arb_style`). Its oracles compare against the `toml_edit`
-  round trip (`support::round_trip`), not the raw input, because `toml_edit` regroups interleaved
-  dotted keys on its own. `RUST_FORMATTER_PROPTEST_CASES` raises the default 256 cases
+  under every preset, random styles (`arb_style`, `--cargo-conventions` included) and a
+  `--cargo-conventions` property. `RUST_FORMATTER_PROPTEST_CASES` raises the default 256 cases
   (`support::proptest_config`, shared by every proptest file). Regressions are committed in
   `<suite>.proptest-regressions`.
+- `support::oracle::check` is the one statement of the six guarantees; the property, corpus and fuzz
+  suites all call it. It formats the source, compares regions against the source and, where
+  `regroup_moves_a_region` holds, requires the source back as written. Under `--cargo-conventions`
+  both sides go through `collapse_version_tables` first, so only the documented rewrite is forgiven.
+- Relaxation is per document, not per flag: `Movement::between` reads off the value trees whether
+  keys or array elements actually moved, and only then do the comment and spelling views become
+  sorted (spellings stay keyed by path, with array indices erased when arrays moved). On top of
+  the comment list, `comments::anchors_survive` ties every comment to the entry it trails or
+  introduces and requires a matching output comment on a related path (prefix either way). A
+  detached block, a comment that ends its container and a comment on a lone comma line are
+  anchored loosely on the source side. The comment oracle trims only spaces and tabs.
+- The generator writes comments after a value, after a comma, before a closing bracket and after a
+  nested container, dotted keys inside braces, cargo-shaped tables (dependencies with
+  `{ version = .. }` entries, `[package]`, `[features]`, `[[bin]]`, ...) and comments with
+  Unicode-whitespace edges. `every_bug_shape_appears_in_generated_documents` fails when a shape
+  (`generator::Shape`) gets rare. Shapes that hit an open bug are kept out of the default run by an
+  `avoid_open_bug*` function (in the generator or in `property_tests.rs`), each paired with an
+  `#[ignore]`d regression test; delete both when the bug is fixed.
 - `rust_pass_properties.rs` checks `rust_pass::apply` (public for this) over rustfmt-shaped source
   from `support::rust_generator`, every `Pass` setting, and every Rust golden. The oracles live in
   `support::rust_pass_oracle::check`, shared with the `rust_pass` fuzz target: unparseable input

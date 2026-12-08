@@ -10,10 +10,9 @@ use rust_formatter::{
     FormatterOptions, TargetKind, TomlStyle, detect_target, format_toml, run_format,
 };
 use support::{
-    Profile, comments,
+    Profile,
     corpus::{self, corpus_files},
-    golden, parse_spellings, parse_tree, profiles, regions, regions_survive,
-    regroup_moves_a_region, round_trip,
+    golden, oracle, profiles,
 };
 use toml_edit::DocumentMut;
 
@@ -49,115 +48,26 @@ struct Failure {
     source: String,
 }
 
-/// Reads the file once and puts it through every option combination, because a
-/// guarantee that only holds for the defaults is not a guarantee.
 fn check_all(path: &Path, profiles: &[Profile]) -> Option<Vec<Failure>> {
     let source = fs::read_to_string(path).ok()?;
-    // A file that does not parse is reported per-file by the runner; the
-    // formatter makes no promises about it.
-    let baseline = round_trip(&source).ok()?;
-    let before = parse_tree(&source).expect("input parses");
-    let spelled = parse_spellings(&source).expect("input parses");
+
+    source.parse::<DocumentMut>().ok()?;
 
     let failures: Vec<Failure> = profiles
         .iter()
-        .filter_map(|profile| check_one(path, &source, &baseline, &before, &spelled, profile))
+        .filter_map(|profile| {
+            let violation = oracle::check(&source, profile).err()?;
+
+            Some(Failure {
+                path: path.to_owned(),
+                profile: profile.name.clone(),
+                kind: violation.kind(),
+                detail: violation.to_string(),
+                source: source.clone(),
+            })
+        })
         .collect();
     (!failures.is_empty()).then_some(failures)
-}
-
-/// Everything the formatter promises about a single document, in the order
-/// `docs/toml-style.md` states them: it succeeds, its output parses, no data
-/// moves, every value keeps its spelling, it is a fixed point, no comment is
-/// lost or displaced, and every `fmt: off` region comes out byte for byte.
-fn check_one(
-    path: &Path,
-    source: &str,
-    baseline: &str,
-    before: &support::Tree,
-    spelled: &[(String, String)],
-    profile: &Profile,
-) -> Option<Failure> {
-    let fail = |kind: &'static str, detail: String| {
-        Some(Failure {
-            path: path.to_owned(),
-            profile: profile.name.clone(),
-            kind,
-            detail,
-            source: source.to_owned(),
-        })
-    };
-
-    let once = match format_toml(source, &profile.style) {
-        Ok(once) => once,
-        Err(err) => return fail("format failed on a parseable document", err.to_string()),
-    };
-
-    let after = match parse_tree(&once) {
-        Ok(after) => after,
-        Err(err) => return fail("output does not parse", err.to_string()),
-    };
-    let (before, after) = (profile.normalize(before), profile.normalize(&after));
-
-    if before != after {
-        return fail("value tree changed", format!("{before:?}\n  ->\n{after:?}"));
-    }
-
-    let expected = profile.spelling_view(spelled);
-    let actual = profile.spelling_view(&parse_spellings(&once).expect("output parses"));
-
-    if expected != actual {
-        return fail(
-            "value spelling changed",
-            format!("expected {expected:?}\n  actual {actual:?}"),
-        );
-    }
-
-    let twice = format_toml(&once, &profile.style).expect("output parses, so it formats");
-
-    if twice != once {
-        return fail("not idempotent", first_difference(&once, &twice));
-    }
-
-    let reference = if profile.style.directives && regroup_moves_a_region(source, baseline) {
-        source
-    } else {
-        baseline
-    };
-    let expected = profile.comment_view(reference);
-    let actual = profile.comment_view(&once);
-
-    if expected != actual {
-        return fail(
-            "comments changed",
-            format!("expected {expected:?}\n  actual {actual:?}"),
-        );
-    }
-
-    if !regions_survive(source, &once) {
-        return fail(
-            "directive region changed",
-            format!(
-                "expected {:?}\n  actual {:?}",
-                regions(source),
-                regions(&once)
-            ),
-        );
-    }
-
-    None
-}
-
-fn first_difference(left: &str, right: &str) -> String {
-    let left: Vec<&str> = left.lines().collect();
-    let right: Vec<&str> = right.lines().collect();
-
-    let at = left
-        .iter()
-        .zip(&right)
-        .position(|(a, b)| a != b)
-        .unwrap_or(left.len().min(right.len()));
-    format!("line {}: {:?} -> {:?}", at + 1, left.get(at), right.get(at))
 }
 
 fn report(failures: &[Failure]) {
@@ -326,13 +236,27 @@ fn registry_corpus_is_idempotent_and_lossless() {
     }
 }
 
-/// The oracles above are only worth running if they can fail. Each of these
-/// pairs differs in exactly the way one guarantee forbids, so an oracle that
-/// stopped observing its property would show up here rather than as a suite
-/// that passes vacuously -- which is what `BTreeMap` keys and sorted comment
-/// lists were doing before.
 mod the_oracles_can_fail {
-    use super::{Profile, comments as comment_bodies, parse_spellings, parse_tree, profiles};
+    use toml_edit::DocumentMut;
+
+    use super::{
+        Profile, oracle,
+        oracle::{Movement, collapse_version_tables},
+        profiles,
+        support::{
+            comments::{anchors_survive, comments as comment_bodies},
+            parse_spellings, parse_tree, tree_of,
+        },
+    };
+
+    const KEYS_MOVED: Movement = Movement {
+        keys: true,
+        arrays: false,
+    };
+    const ARRAYS_MOVED: Movement = Movement {
+        keys: false,
+        arrays: true,
+    };
 
     fn profile(name: &str) -> Profile {
         profiles()
@@ -353,8 +277,6 @@ mod the_oracles_can_fail {
         assert_ne!(default.normalize(&one), default.normalize(&other));
     }
 
-    /// A profile that sorts moves keys on purpose, so its view has to be the
-    /// one that cannot see the swap.
     #[test]
     fn a_sorting_profile_forgives_a_key_swap() {
         let one = parse_tree("[t]\na = 1\nb = 2\n").unwrap();
@@ -365,8 +287,6 @@ mod the_oracles_can_fail {
         assert_eq!(sorting.normalize(&one), sorting.normalize(&other));
     }
 
-    /// The three interchangeable spellings guarantee 2 names have to stay
-    /// interchangeable, or the oracle would report the formatter's own rules.
     #[test]
     fn the_value_tree_does_not_see_a_legal_respelling() {
         let section = parse_tree("[a]\nb = 1\n").unwrap();
@@ -378,41 +298,150 @@ mod the_oracles_can_fail {
     }
 
     #[test]
-    fn the_comment_view_sees_a_permutation() {
-        let default = profile("default");
+    fn movement_is_read_off_the_document_not_the_flags() {
+        let one = parse_tree("[t]\na = 1\nb = [2, 1]\n").unwrap();
+        let keys = parse_tree("[t]\nb = [2, 1]\na = 1\n").unwrap();
+        let arrays = parse_tree("[t]\na = 1\nb = [1, 2]\n").unwrap();
 
-        assert!(!default.reorders());
-        assert_ne!(
-            default.comment_view("# one\na = 1\n# two\nb = 2\n"),
-            default.comment_view("# two\na = 1\n# one\nb = 2\n"),
-        );
+        assert_eq!(Movement::between(&one, &one), Movement::NONE);
+        assert_eq!(Movement::between(&one, &keys), KEYS_MOVED);
+        assert_eq!(Movement::between(&one, &arrays), ARRAYS_MOVED);
     }
 
     #[test]
-    fn a_sorting_profile_forgives_a_comment_permutation() {
+    fn a_sorting_profile_that_moves_nothing_keeps_the_strict_comment_view() {
         let sorting = profile("everything");
+        let source = "# one\na = 1\n# two\nb = 2\n";
 
+        let once = rust_formatter::format_toml(source, &sorting.style).unwrap();
+
+        assert!(sorting.reorders());
         assert_eq!(
-            sorting.comment_view("# one\na = 1\n# two\nb = 2\n"),
-            sorting.comment_view("# two\na = 1\n# one\nb = 2\n"),
+            oracle::movement(source, &once, &sorting),
+            Some(Movement::NONE)
         );
     }
 
-    /// Losing a comment must be visible under every profile, sorting or not.
     #[test]
-    fn every_profile_sees_a_lost_comment() {
-        for profile in profiles() {
+    fn the_comment_view_sees_a_permutation() {
+        assert_ne!(
+            Movement::NONE.comment_view("# one\na = 1\n# two\nb = 2\n"),
+            Movement::NONE.comment_view("# two\na = 1\n# one\nb = 2\n"),
+        );
+    }
+
+    #[test]
+    fn moved_keys_forgive_a_comment_permutation() {
+        assert_eq!(
+            KEYS_MOVED.comment_view("# one\na = 1\n# two\nb = 2\n"),
+            KEYS_MOVED.comment_view("# two\na = 1\n# one\nb = 2\n"),
+        );
+    }
+
+    #[test]
+    fn every_view_sees_a_lost_comment() {
+        for movement in [Movement::NONE, KEYS_MOVED, ARRAYS_MOVED] {
             assert_ne!(
-                profile.comment_view("# one\na = 1\n"),
-                profile.comment_view("a = 1\n"),
-                "{}",
-                profile.name
+                movement.comment_view("# one\na = 1\n"),
+                movement.comment_view("a = 1\n"),
+                "{movement:?}"
             );
         }
     }
 
-    /// Exactly the cases guarantee 5 names, each of which the value tree
-    /// canonicalises away.
+    #[test]
+    fn the_comment_view_sees_unicode_whitespace_trimmed_from_an_edge() {
+        for (kept, trimmed) in [
+            ("#\u{a0}note\u{a0}\n", "# note\n"),
+            ("# \u{3000}note\n", "# note\n"),
+            ("# note\u{2003}\n", "# note\n"),
+        ] {
+            assert_ne!(
+                Movement::NONE.comment_view(kept),
+                Movement::NONE.comment_view(trimmed),
+                "{kept:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_anchors_see_a_comment_handed_to_a_sibling() {
+        let source = concat!(
+            "[dependencies]\n",
+            "dep = {\n",
+            "    features = [\"a\"], # about features\n",
+            "    version = \"1\", # about version\n",
+            "    path = \"p\" # about path\n",
+            "}\n",
+        );
+        let shifted = concat!(
+            "[dependencies]\n",
+            "dep = { # about features\n",
+            "    version = \"1\", # about version\n",
+            "    path = \"p\", # about path\n",
+            "    features = [\"a\"]\n",
+            "}\n",
+        );
+        let carried = concat!(
+            "[dependencies]\n",
+            "dep = {\n",
+            "    version = \"1\", # about version\n",
+            "    path = \"p\", # about path\n",
+            "    features = [\"a\"] # about features\n",
+            "}\n",
+        );
+
+        assert_eq!(
+            KEYS_MOVED.comment_view(source),
+            KEYS_MOVED.comment_view(shifted)
+        );
+        assert!(anchors_survive(source, shifted, false).is_err());
+        assert!(anchors_survive(source, carried, false).is_ok());
+    }
+
+    #[test]
+    fn the_anchors_forgive_a_collapse_and_a_comment_block_moving_with_its_entry() {
+        assert!(anchors_survive("a = { b = 1 } # c\n", "a.b = 1 # c\n", false).is_ok());
+        assert!(anchors_survive("a = {\n    b = 1 # c\n}\n", "a.b = 1 # c\n", false).is_ok());
+        assert!(
+            anchors_survive(
+                "[d]\n# about b\nb = 1\na = 2\n",
+                "[d]\na = 2\n# about b\nb = 1\n",
+                false
+            )
+            .is_ok()
+        );
+        assert!(
+            anchors_survive(
+                "[d]\n# about b\nb = 1\na = 2\n",
+                "[d]\n# about b\na = 2\nb = 1\n",
+                false
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_detached_comment_block_is_not_anchored() {
+        assert!(
+            anchors_survive(
+                "# licence\n\n[b]\nx = 1\n[a]\ny = 2\n",
+                "# licence\n\n[a]\ny = 2\n[b]\nx = 1\n",
+                false
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn moved_arrays_erase_element_indices_from_anchors() {
+        let source = "[[bin]]\nname = \"b\" # about b\n[[bin]]\nname = \"a\"\n";
+        let sorted = "[[bin]]\nname = \"a\"\n[[bin]]\nname = \"b\" # about b\n";
+
+        assert!(anchors_survive(source, sorted, false).is_err());
+        assert!(anchors_survive(source, sorted, true).is_ok());
+    }
+
     #[test]
     fn the_spelling_view_sees_a_respelling_the_value_tree_cannot() {
         for (before, after) in [
@@ -429,63 +458,53 @@ mod the_oracles_can_fail {
                 parse_tree(after).unwrap(),
                 "the value tree was expected to canonicalise {before:?}"
             );
-            for profile in profiles() {
+            for movement in [Movement::NONE, KEYS_MOVED, ARRAYS_MOVED] {
                 assert_ne!(
-                    profile.spelling_view(&parse_spellings(before).unwrap()),
-                    profile.spelling_view(&parse_spellings(after).unwrap()),
-                    "{}: {before:?} vs {after:?}",
-                    profile.name
+                    movement.spelling_view(&parse_spellings(before).unwrap()),
+                    movement.spelling_view(&parse_spellings(after).unwrap()),
+                    "{movement:?}: {before:?} vs {after:?}"
                 );
             }
         }
     }
 
-    /// The spelling oracle is keyed on the path, so the moves guarantee 2 does
-    /// allow must not read as a changed spelling.
+    #[test]
+    fn moved_keys_keep_spellings_on_their_paths() {
+        let one = parse_spellings("a = 0x1\nb = 0x2\n").unwrap();
+        let swapped = parse_spellings("a = 0x2\nb = 0x1\n").unwrap();
+
+        assert_ne!(
+            KEYS_MOVED.spelling_view(&one),
+            KEYS_MOVED.spelling_view(&swapped)
+        );
+    }
+
     #[test]
     fn the_spelling_view_does_not_see_a_legal_respelling() {
-        let default = profile("default");
         let section = parse_spellings("[a]\nb = 0x1F\n").unwrap();
         let dotted = parse_spellings("a.b = 0x1F\n").unwrap();
         let inline = parse_spellings("a = { b = 0x1F }\n").unwrap();
 
         assert_eq!(
-            default.spelling_view(&section),
-            default.spelling_view(&dotted)
+            Movement::NONE.spelling_view(&section),
+            Movement::NONE.spelling_view(&dotted)
         );
         assert_eq!(
-            default.spelling_view(&section),
-            default.spelling_view(&inline)
+            Movement::NONE.spelling_view(&section),
+            Movement::NONE.spelling_view(&inline)
         );
     }
 
-    /// The marker padding the formatter is documented to rewrite is forgiven,
-    /// but the marker run itself is not: `## note` and `# note` are different
-    /// comments and gaining a `#` is a change.
     #[test]
     fn the_comment_view_forgives_padding_but_not_the_marker() {
-        let default = profile("default");
+        let view = |src| Movement::NONE.comment_view(src);
 
-        assert_eq!(
-            default.comment_view("#note\n"),
-            default.comment_view("#   note\n")
-        );
-        assert_eq!(
-            default.comment_view("##note\n"),
-            default.comment_view("## note\n")
-        );
-        assert_ne!(
-            default.comment_view("#note\n"),
-            default.comment_view("##note\n")
-        );
-        assert_ne!(
-            default.comment_view("# note\n"),
-            default.comment_view("# other\n")
-        );
+        assert_eq!(view("#note\n"), view("#   note\n"));
+        assert_eq!(view("##note\n"), view("## note\n"));
+        assert_ne!(view("#note\n"), view("##note\n"));
+        assert_ne!(view("# note\n"), view("# other\n"));
     }
 
-    /// The scanner has to know where a string ends, or a `#` inside one is read
-    /// as a comment and the oracle reports a comment the document never had.
     #[test]
     fn a_hash_inside_a_string_is_not_a_comment() {
         assert_eq!(
@@ -503,6 +522,33 @@ mod the_oracles_can_fail {
         assert_eq!(
             comment_bodies("a = \"x\" # real\n"),
             vec!["real".to_owned()]
+        );
+    }
+
+    #[test]
+    fn cargo_conventions_are_forgiven_only_in_dependency_tables() {
+        let tree = |src: &str| {
+            let mut doc = src.parse::<DocumentMut>().unwrap();
+
+            collapse_version_tables(&mut doc);
+            tree_of(&doc)
+        };
+
+        assert_eq!(
+            tree("[dependencies]\nserde = { version = \"1\" }\n"),
+            tree("[dependencies]\nserde = \"1\"\n")
+        );
+        assert_eq!(
+            tree("[target.'cfg(unix)'.dev-dependencies]\nserde = { version = \"1\" }\n"),
+            tree("[target.'cfg(unix)'.dev-dependencies]\nserde = \"1\"\n")
+        );
+        assert_ne!(
+            tree("[dependencies]\nserde = { version = \"1\", path = \"p\" }\n"),
+            tree("[dependencies]\nserde = \"1\"\n")
+        );
+        assert_ne!(
+            tree("[other]\nserde = { version = \"1\" }\n"),
+            tree("[other]\nserde = \"1\"\n")
         );
     }
 }
