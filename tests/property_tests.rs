@@ -29,11 +29,6 @@ fn avoid_open_bugs(doc: &GenDoc, mut profile: Profile) -> Profile {
         style.sort_features = false;
         style.sort_targets = false;
     }
-    if doc.interleaves_dotted_keys_in_braces()
-        && profile.style.inline_tables == InlineTableStyle::Section
-    {
-        profile.style.inline_tables = InlineTableStyle::Auto;
-    }
     profile
 }
 
@@ -188,7 +183,6 @@ fn grouped_table_sorting_is_a_fixed_point_with_a_table_split_across_groups() {
 }
 
 #[test]
-#[ignore = "open bug: a single-key table under a dotted group from promoted braces collapses only on the second pass"]
 fn promotion_collapses_a_single_key_table_under_a_dotted_group_in_one_pass() {
     let mut profile = default_profile();
 
@@ -205,7 +199,6 @@ fn promotion_collapses_a_single_key_table_under_a_dotted_group_in_one_pass() {
 }
 
 #[test]
-#[ignore = "open bug: promoting braces that interleave dotted keys leaves the regrouped line unindented until the second pass"]
 fn promotion_indents_a_regrouped_dotted_line_in_one_pass() {
     let mut profile = default_profile();
 

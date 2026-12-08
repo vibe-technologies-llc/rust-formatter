@@ -578,15 +578,6 @@ impl GenDoc {
         })
     }
 
-    pub fn interleaves_dotted_keys_in_braces(&self) -> bool {
-        self.items.iter().any(|item| match &item.body {
-            Body::Pair(pair) => value_interleaves_dotted_keys(&pair.value),
-            Body::Table { pairs, .. } => pairs
-                .iter()
-                .any(|pair| value_interleaves_dotted_keys(&pair.value)),
-        })
-    }
-
     pub fn shapes(&self) -> BTreeSet<Shape> {
         let mut shapes = BTreeSet::new();
 
@@ -648,32 +639,6 @@ impl Shape {
         Self::CargoConventionsCandidate,
         Self::UnicodeWhitespaceComment,
     ];
-}
-
-fn value_interleaves_dotted_keys(value: &GenValue) -> bool {
-    match value {
-        GenValue::Array { items, .. } => items.iter().any(value_interleaves_dotted_keys),
-        GenValue::Inline { entries, .. } => {
-            let heads: Vec<&str> = entries
-                .iter()
-                .map(|entry| entry.path[0].logical.as_str())
-                .collect();
-            let interleaved = (0..heads.len()).any(|first| {
-                (first + 2..heads.len()).any(|last| {
-                    heads[first] == heads[last]
-                        && heads[first + 1..last]
-                            .iter()
-                            .any(|head| *head != heads[first])
-                })
-            });
-
-            interleaved
-                || entries
-                    .iter()
-                    .any(|entry| value_interleaves_dotted_keys(&entry.value))
-        }
-        _ => false,
-    }
 }
 
 fn note_shapes(notes: &Notes, value: &GenValue, shapes: &mut BTreeSet<Shape>) {
@@ -996,7 +961,7 @@ fn sanitize_value(value: GenValue) -> GenValue {
     }
 }
 
-fn avoid_open_bugs_in_dotted_groups(entries: &mut Vec<InlineEntry>) -> bool {
+fn avoid_open_bugs_in_dotted_groups(entries: &mut [InlineEntry]) -> bool {
     let mut heads: BTreeMap<String, usize> = BTreeMap::new();
 
     for entry in entries.iter().filter(|entry| entry.path.len() > 1) {
@@ -1009,10 +974,7 @@ fn avoid_open_bugs_in_dotted_groups(entries: &mut Vec<InlineEntry>) -> bool {
                 .get(&entry.path[0].logical)
                 .is_some_and(|count| *count > 1)
     };
-    let single_key_table =
-        |value: &GenValue| matches!(value, GenValue::Inline { entries, .. } if entries.len() == 1);
 
-    entries.retain(|entry| !(in_group(entry) && single_key_table(&entry.value)));
     for entry in entries.iter_mut() {
         if in_group(entry) {
             entry.notes.after_value = None;

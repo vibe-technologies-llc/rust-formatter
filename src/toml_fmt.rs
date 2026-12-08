@@ -959,16 +959,8 @@ impl<'a> Formatter<'a> {
         let prefix = raw_to_str(key.leaf_decor().prefix(), self.source).into_owned();
         let suffix = raw_to_str(inline.decor().suffix(), self.source).into_owned();
 
-        let names: Vec<String> = inline.iter().map(|(name, _)| name.to_owned()).collect();
-        let mut promoted = Table::new();
+        let mut promoted = dotted_chains_as_tables(&mut inline);
 
-        for name in names {
-            let (key, value) = inline
-                .remove_entry(&name)
-                .expect("key came from this table");
-
-            promoted.insert_formatted(&key, Item::Value(value));
-        }
         promoted.set_implicit(false);
         promoted.decor_mut().set_prefix(prefix);
         promoted.decor_mut().set_suffix(suffix);
@@ -1836,6 +1828,31 @@ fn promotion_anchor(table: &Table, path: &[Step], name: &str, promoting: &[Strin
     }
 
     anchor
+}
+
+fn dotted_chains_as_tables(inline: &mut InlineTable) -> Table {
+    let names: Vec<String> = inline.iter().map(|(name, _)| name.to_owned()).collect();
+    let mut table = Table::new();
+
+    for name in names {
+        let (key, value) = inline
+            .remove_entry(&name)
+            .expect("key came from this table");
+
+        match value {
+            Value::InlineTable(mut chain) if chain.is_dotted() => {
+                let mut nested = dotted_chains_as_tables(&mut chain);
+
+                nested.set_dotted(true);
+                nested.set_implicit(false);
+                table.insert_formatted(&key, Item::Table(nested));
+            }
+            value => {
+                table.insert_formatted(&key, Item::Value(value));
+            }
+        }
+    }
+    table
 }
 
 fn restore_order(table: &mut Table, order: &[String]) {
