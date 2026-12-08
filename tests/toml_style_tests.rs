@@ -200,6 +200,21 @@ fn targeting_toml_1_0_reports_a_spelling_it_cannot_fix() {
 }
 
 #[test]
+fn targeting_toml_1_0_reports_every_repeated_header_key_escape() {
+    let source = "[[\"\\e\"]]\nx = 1\n\n[[\"\\e\"]]\nx = 2\n";
+    let notes = styled_notes(source, &["--toml-version", "1.0"]);
+
+    assert!(
+        notes.contains("style.toml:1:4: \\e escape is TOML 1.1 only"),
+        "{notes}"
+    );
+    assert!(
+        notes.contains("style.toml:4:4: \\e escape is TOML 1.1 only"),
+        "{notes}"
+    );
+}
+
+#[test]
 fn a_toml_1_0_finding_leaves_the_exit_code_alone() {
     formatter()
         .args(["--stdin", "--stdin-filepath", "style.toml"])
@@ -670,6 +685,13 @@ fn alignment_is_selectable() {
         styled(source, &["--toml-align-entries", "--toml-align-comments"]),
         "a   = 1  # one\nbbb = 22 # two\n"
     );
+}
+
+#[test]
+fn comment_alignment_counts_an_emoji_presentation_sequence_as_two_columns() {
+    let source = "a = \"\u{26a0}\u{fe0f}\" # one\nbbb = 22 # two\n";
+
+    assert_eq!(styled(source, &["--toml-align-comments"]), source);
 }
 
 #[test]

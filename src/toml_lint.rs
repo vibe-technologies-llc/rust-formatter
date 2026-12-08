@@ -36,6 +36,7 @@ pub fn toml_1_0_issues(text: &str) -> Vec<TomlIssue> {
 
     scan.table(doc.as_table());
     scan.found.sort_unstable_by_key(|(offset, _)| *offset);
+    scan.found.dedup_by_key(|(offset, _)| *offset);
     scan.found
         .into_iter()
         .map(|(offset, message)| {
@@ -62,6 +63,7 @@ impl Scan<'_> {
     }
 
     fn table(&mut self, table: &Table) {
+        self.header(table.span());
         for (name, item) in table {
             if let Some((key, _)) = table.get_key_value(name) {
                 self.key(key);
@@ -139,8 +141,45 @@ impl Scan<'_> {
         self.escapes(key.span());
     }
 
-    /// A basic string is the only place an escape can appear, and the opening
-    /// quote is what tells the two kinds apart in the raw text.
+    fn header(&mut self, span: Option<Range<usize>>) {
+        let Some(span) = span else {
+            return;
+        };
+        let Some(repr) = self.text.get(span.clone()) else {
+            return;
+        };
+
+        if !repr.starts_with('[') {
+            return;
+        }
+
+        let bytes = repr.as_bytes();
+        let mut index = 0;
+        while index < bytes.len() {
+            match bytes[index] {
+                b'\'' => {
+                    index += 1;
+                    while index < bytes.len() && bytes[index] != b'\'' {
+                        index += 1;
+                    }
+                    index += 1;
+                }
+                b'"' => {
+                    index += 1;
+                    while index < bytes.len() && bytes[index] != b'"' {
+                        if bytes[index] == b'\\' {
+                            self.escape(span.start, bytes, index);
+                            index += 1;
+                        }
+                        index += 1;
+                    }
+                    index += 1;
+                }
+                _ => index += 1,
+            }
+        }
+    }
+
     fn escapes(&mut self, span: Option<Range<usize>>) {
         let Some(span) = span else {
             return;
@@ -161,17 +200,19 @@ impl Scan<'_> {
                 continue;
             }
 
-            let message = match bytes.get(index + 1) {
-                Some(b'e') => Some(ESCAPE_E),
-                Some(b'x') => Some(ESCAPE_X),
-                _ => None,
-            };
-
-            if let Some(message) = message {
-                self.found.push((span.start + index, message));
-            }
+            self.escape(span.start, bytes, index);
             index += 2;
         }
+    }
+
+    fn escape(&mut self, start: usize, bytes: &[u8], index: usize) {
+        let message = match bytes.get(index + 1) {
+            Some(b'e') => ESCAPE_E,
+            Some(b'x') => ESCAPE_X,
+            _ => return,
+        };
+
+        self.found.push((start + index, message));
     }
 }
 
@@ -239,6 +280,28 @@ mod tests {
         assert_eq!(issues("\"\\x41\" = 1\n"), [(1, 2, ESCAPE_X)]);
         assert_eq!(issues("[a.\"\\e\"]\nx = 1\n"), [(1, 5, ESCAPE_E)]);
         assert_eq!(issues("[[\"\\e\"]]\nx = 1\n"), [(1, 4, ESCAPE_E)]);
+    }
+
+    #[test]
+    fn a_repeated_header_key_escape_is_reported_at_every_site() {
+        assert_eq!(
+            issues("[[\"\\e\"]]\nx = 1\n[[\"\\e\"]]\ny = 1\n"),
+            [(1, 4, ESCAPE_E), (3, 4, ESCAPE_E)]
+        );
+        assert_eq!(
+            issues("[a.\"\\e\".b]\nx = 1\n[a.\"\\e\".c]\nx = 1\n"),
+            [(1, 5, ESCAPE_E), (3, 5, ESCAPE_E)]
+        );
+        assert_eq!(
+            issues("[\"\\x41\"]\nx = 1\n[\"\\x41\".y]\nx = 1\n"),
+            [(1, 3, ESCAPE_X), (3, 3, ESCAPE_X)]
+        );
+    }
+
+    #[test]
+    fn a_literal_header_key_has_no_escapes_to_find() {
+        assert_eq!(issues("['\\e']\nx = 1\n['\\e'.a]\nx = 1\n"), []);
+        assert_eq!(issues("['\\e'.\"\\x41\"]\nx = 1\n"), [(1, 8, ESCAPE_X)]);
     }
 
     #[test]
