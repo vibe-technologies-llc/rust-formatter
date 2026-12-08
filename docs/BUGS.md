@@ -27,21 +27,6 @@ Wrong output, lost content, crashes and unsafe behaviour in code that ships. Fou
 
 ## TOML output
 
-- [architect] **Collapsing single-key inline tables drops comments** (medium)
-  - Where: `src/toml_fmt.rs:646-656`, `:955-963`, `:967-986` (`collapse_drops_comment` runs before
-    the children collapse), `:1015-1027`, `:2481-2497` (`merged_comment_suffix` keeps the first
-    line only); `--cargo-conventions` at `:712-746` and `:1323-1329` (never reads the table's
-    `trailing()`).
-  - What goes wrong (reproduced): `x = { a = { b = 1 # in\n } # out\n}` becomes `x.a.b = 1 # in`,
-    losing `# out`. With `--cargo-conventions`, `serde = { version = "1", # a\n} # b` becomes
-    `serde = "1" # b`, losing `# a`. This breaks guarantee 4 in `docs/toml-style.md` ("No comment is
-    lost").
-  - Fix: decide whether a collapse is safe bottom-up, after the children have collapsed, and carry
-    every comment line. Build the cargo-conventions suffix from `below_last_value`, as
-    `collapse_to_dotted` does.
-  - Done when: unit and golden tests cover two- and three-level nesting with comments after each
-    closing brace, plus the three cargo-conventions shapes, and every comment survives.
-
 - [architect] **A toml_edit regroup moves lines out of `# fmt: off` regions** (medium)
   - Where: `src/toml_fmt.rs:83-104`, `:171`.
   - What goes wrong (reproduced): `Document::parse(..).to_string()` regroups interleaved dotted keys
@@ -68,13 +53,6 @@ Wrong output, lost content, crashes and unsafe behaviour in code that ships. Fou
   - Done when: these inputs format to a fixed point in one pass with the dotted spelling kept, and
     the generator can produce dotted keys inside braces (TESTING.md).
 
-- [builder] **A comment carried onto a value's line is not counted in the width budget** (medium)
-  - Where: `src/toml_fmt.rs:424-425`, `:646-656`, `:1015-1027`.
-  - What goes wrong: `x = {\n deps = [<six features>], # a long comment\n}` collapses to a line over
-    100 columns, and the second pass re-wraps the array, so the output is not idempotent.
-  - Fix: in the collapse branch, reserve the width of the merged suffix before recursing.
-  - Done when: that input is a fixed point under the default style.
-
 - [architect] **Sorting moves detached header and group-heading comments** (medium)
   - Where: `src/toml_sort.rs:229-274` (`reorder`), `:396-438` (`sort_target_array`), `:542`
     (`leading_blanks` lifts only leading newlines).
@@ -95,13 +73,6 @@ Wrong output, lost content, crashes and unsafe behaviour in code that ships. Fou
   - Fix: decide groups after promotion, or promote before sorting.
   - Done when: the reported input (`--sort-deps --sort-grouped --toml-inline-tables section
     --toml-max-width 60`) is idempotent.
-
-- [builder] **The second line of a carried comment is not indented** (low)
-  - Where: `src/toml_fmt.rs:2481-2497`, `:1015-1027`, `:438-449`.
-  - What goes wrong: with `--toml-indent-entries`, `[t]` / `x = { a = 1 # i\n} # c` gives an
-    unindented `# c`, which the next pass indents.
-  - Fix: build the merged second line with the current indent.
-  - Done when: that input is a fixed point under `--toml-indent-entries`.
 
 - [builder] **Comment text loses Unicode whitespace** (low)
   - Where: `src/toml_fmt.rs:2454-2466` (`trim()` at `:2456`), `:1435-1443`.
