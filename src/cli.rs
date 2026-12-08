@@ -23,7 +23,9 @@ use crate::{
     TomlVersion, TrailingComma, UpgradePolicy,
     error::{Error, Usage},
     hook, pool,
-    settings::{self, ConfigValue, Provenance, Resolved, Settings, SettingsCli, Source, Toggle},
+    settings::{
+        self, ConfigValue, Provenance, Rank, Resolved, Settings, SettingsCli, Source, Toggle,
+    },
 };
 
 const EDITIONS: [&str; 4] = ["2015", "2018", "2021", "2024"];
@@ -1464,32 +1466,48 @@ fn parse_string_list(raw: &str) -> Result<Vec<String>, Usage> {
     }
 }
 
+struct Spelling {
+    value: String,
+    rank: Rank,
+}
+
 fn reconcile(
-    flag: Option<String>,
-    from_config: Option<String>,
+    flag: Option<Spelling>,
+    from_config: Option<Spelling>,
     typed: bool,
     flag_name: &'static str,
     key: &'static str,
 ) -> Result<Option<String>, Usage> {
-    match (flag, from_config) {
-        (Some(flag), Some(config)) if typed && flag != config => Err(Usage::EditionConflict {
-            flag: flag_name,
-            value: flag,
-            key,
-            configured: config,
-        }),
-        (Some(value), _) | (None, Some(value)) => {
-            if !EDITIONS.contains(&value.as_str()) {
-                return Err(Usage::InvalidEdition {
-                    key,
-                    value,
-                    expected: &EDITIONS,
-                });
-            }
-            Ok(Some(value))
+    let chosen = match (flag, from_config) {
+        (Some(flag), Some(config))
+            if typed && flag.rank == config.rank && flag.value != config.value =>
+        {
+            return Err(Usage::EditionConflict {
+                flag: flag_name,
+                value: flag.value,
+                key,
+                configured: config.value,
+            });
         }
-        (None, None) => Ok(None),
+        (Some(flag), Some(config)) => {
+            if config.rank > flag.rank {
+                config
+            } else {
+                flag
+            }
+        }
+        (Some(one), None) | (None, Some(one)) => one,
+        (None, None) => return Ok(None),
+    };
+
+    if !EDITIONS.contains(&chosen.value.as_str()) {
+        return Err(Usage::InvalidEdition {
+            key,
+            value: chosen.value,
+            expected: &EDITIONS,
+        });
     }
+    Ok(Some(chosen.value))
 }
 
 /// A boolean the command line carries, from the flag and the hidden negative
@@ -1512,8 +1530,79 @@ fn config_overlay(entries: &[String]) -> Result<BTreeMap<String, ConfigValue>, U
     parsed.extend_from_slice(entries)?;
     Ok(parsed
         .options()
-        .map(|(key, value)| (key.to_owned(), ConfigValue::String(value.to_owned())))
+        .map(|(key, value)| (key.to_owned(), typed_config_value(value)))
         .collect())
+}
+
+fn typed_config_value(raw: &str) -> ConfigValue {
+    match raw.parse::<toml_edit::Value>() {
+        Ok(toml_edit::Value::Array(array)) => config_list(&array),
+        _ => None,
+    }
+    .unwrap_or_else(|| ConfigValue::String(raw.to_owned()))
+}
+
+fn config_list(array: &toml_edit::Array) -> Option<ConfigValue> {
+    array
+        .iter()
+        .map(config_element)
+        .collect::<Option<Vec<_>>>()
+        .map(ConfigValue::List)
+}
+
+fn config_element(value: &toml_edit::Value) -> Option<ConfigValue> {
+    match value {
+        toml_edit::Value::String(text) => Some(ConfigValue::String(text.value().clone())),
+        toml_edit::Value::Integer(number) => Some(ConfigValue::Integer(*number.value())),
+        toml_edit::Value::Float(number) => Some(ConfigValue::Float(*number.value())),
+        toml_edit::Value::Boolean(flag) => Some(ConfigValue::Bool(*flag.value())),
+        toml_edit::Value::Array(array) => config_list(array),
+        toml_edit::Value::Datetime(_) | toml_edit::Value::InlineTable(_) => None,
+    }
+}
+
+struct LayeredConfig {
+    config: RustfmtConfig,
+    unset_misses: Vec<String>,
+}
+
+fn layered_config(settings: &Settings, provenance: &Provenance) -> LayeredConfig {
+    let mut config = RustfmtConfig::default();
+    let mut ranks: BTreeMap<String, Rank> = BTreeMap::new();
+
+    for (index, style) in settings.rust_style.iter().flatten().enumerate() {
+        let rank = provenance.element_rank("rust_style", index);
+
+        config.apply_style(*style);
+        for (key, _) in style.options_layered() {
+            ranks.insert(key.to_owned(), rank);
+        }
+    }
+    for (key, value) in settings.config.iter().flatten() {
+        config.set(key.clone(), value.to_string());
+        ranks.insert(key.clone(), provenance.config_rank(key));
+    }
+
+    let mut dropped = BTreeSet::new();
+    let mut unset_misses = Vec::new();
+
+    for (index, key) in settings.unset_config.iter().flatten().enumerate() {
+        let unset_at = provenance.element_rank("unset_config", index);
+        let set_at = ranks.get(key).copied().unwrap_or_default();
+
+        if set_at > unset_at {
+            continue;
+        }
+        if config.unset(key) {
+            dropped.insert(key.clone());
+        } else if !dropped.contains(key) && !unset_misses.contains(key) {
+            unset_misses.push(key.clone());
+        }
+    }
+    LayeredConfig {
+        config,
+        unset_misses,
+    }
 }
 
 impl Cli {
@@ -1676,21 +1765,14 @@ impl Cli {
     fn into_options(
         self,
         settings: &Settings,
+        provenance: &Provenance,
         run: &RunContext,
     ) -> Result<FormatterOptions, Usage> {
-        let mut config = RustfmtConfig::default();
-
-        for style in settings.rust_style.clone().unwrap_or_default() {
-            config.apply_style(style);
-        }
-        if let Some(table) = &settings.config {
-            for (key, value) in table {
-                config.set(key.clone(), value.to_string());
-            }
-        }
-
+        let LayeredConfig {
+            mut config,
+            unset_misses,
+        } = layered_config(settings, provenance);
         let unset_configs = settings.unset_config.clone().unwrap_or_default();
-        let unset_misses = config.unset_all(&unset_configs);
 
         // rustfmt resolves `ignore` against the directory of the configuration
         // file it was read from, and this tool writes no such file into the
@@ -1703,13 +1785,18 @@ impl Cli {
             excludes.extend(parse_string_list(&list)?);
         }
 
-        // An edition a configuration file names describes a tree, not this run,
-        // so it ranks below the project's own `rustfmt.toml` and below each
-        // package's `edition` -- where a typed `--edition` outranks both.
-        let from_config = config.take("edition");
+        let edition = settings.edition.clone().map(|value| Spelling {
+            value,
+            rank: provenance.rank("edition"),
+        });
+        let from_config = config.take("edition").map(|value| Spelling {
+            value,
+            rank: provenance.config_rank("edition"),
+        });
+
         let (edition, edition_fallback) = if run.edition_typed || from_config.is_some() {
             let value = reconcile(
-                settings.edition.clone(),
+                edition,
                 from_config,
                 run.edition_typed,
                 "--edition",
@@ -1717,18 +1804,18 @@ impl Cli {
             )?;
             (value, None)
         } else {
-            let value = reconcile(
-                settings.edition.clone(),
-                None,
-                false,
-                "--edition",
-                "edition",
-            )?;
+            let value = reconcile(edition, None, false, "--edition", "edition")?;
             (None, value)
         };
         let style_edition = reconcile(
-            settings.style_edition.clone(),
-            config.take("style_edition"),
+            settings.style_edition.clone().map(|value| Spelling {
+                value,
+                rank: provenance.rank("style_edition"),
+            }),
+            config.take("style_edition").map(|value| Spelling {
+                value,
+                rank: provenance.config_rank("style_edition"),
+            }),
             run.style_edition_typed,
             "--style-edition",
             "style_edition",
@@ -1949,7 +2036,7 @@ fn dispatch(args: impl IntoIterator<Item = std::ffi::OsString>, bin_name: &'stat
     let message_format = settings.message_format;
     let failure_mode = failure_mode(&cli);
 
-    let options = match cli.into_options(&settings, &run) {
+    let options = match cli.into_options(&settings, &provenance, &run) {
         Ok(options) => options,
         Err(usage) => report_run_failure(usage.into(), failure_mode, message_format),
     };
@@ -2589,5 +2676,60 @@ mod tests {
     #[test]
     fn a_caught_panic_prints_the_default_message_without_the_hook() {
         assert!(panic_child_stderr(false).contains("panicked at"));
+    }
+
+    fn layer(source: &str) -> Settings {
+        toml_edit::de::from_str(source).expect("this layer parses")
+    }
+
+    #[test]
+    fn an_unset_spares_a_rust_style_option_a_higher_layer_named() {
+        let mut settings = Settings::default();
+        let mut provenance = Provenance::default();
+
+        settings.merge_from(
+            layer("unset-config = [\"format_strings\", \"group_imports\"]\n"),
+            &Source::File(std::path::PathBuf::from("/repo/rust-formatter.toml")),
+            &mut provenance,
+        );
+        settings.merge_from(
+            layer("rust-style = [\"strict\"]\n"),
+            &Source::CommandLine,
+            &mut provenance,
+        );
+
+        let LayeredConfig {
+            config,
+            unset_misses,
+        } = layered_config(&settings, &provenance);
+
+        assert_eq!(config.get("format_strings"), Some("true"));
+        assert_eq!(config.get("group_imports"), None);
+        assert!(unset_misses.is_empty(), "{unset_misses:?}");
+    }
+
+    #[test]
+    fn an_unset_named_twice_is_not_reported_as_a_miss() {
+        let mut settings = Settings::default();
+        let mut provenance = Provenance::default();
+
+        for source in [
+            Source::File(std::path::PathBuf::from("/repo/rust-formatter.toml")),
+            Source::CommandLine,
+        ] {
+            settings.merge_from(
+                layer("unset-config = [\"imports_granularity\", \"max_width\"]\n"),
+                &source,
+                &mut provenance,
+            );
+        }
+
+        let LayeredConfig {
+            config,
+            unset_misses,
+        } = layered_config(&settings, &provenance);
+
+        assert_eq!(config.get("imports_granularity"), None);
+        assert_eq!(unset_misses, vec!["max_width".to_string()]);
     }
 }

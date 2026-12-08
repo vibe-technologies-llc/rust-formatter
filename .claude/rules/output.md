@@ -26,8 +26,8 @@ paths:
 - `report.rs` renders the human summary, unified diffs (`DEFAULT_DIFF_CONTEXT` lines) and colour
   via `anstyle`/`anstream`, and the `--message-format json` envelope. `ENVELOPE_VERSION` is bumped
   when the envelope's shape changes; `version`, `mode`, `files`, `errors`, `warnings`, `summary`
-  and `exit_code` are always present. `--print-settings` prints its own `{settings, sources}` object
-  instead of an envelope. Only clap's own parse errors stay plain text on stderr.
+  and `exit_code` are always present. `--print-settings` prints its own `{settings, sources, layers,
+  config-sources}` object instead of an envelope. Only clap's own parse errors stay plain text on stderr.
 - Warnings (TOML 1.1 syntax, version skips, walk notes) never change the exit code.
 - `FormatResult.alerts` are warnings `--quiet` does not hide (a file rustfmt never settled on, which
   the next `--check` will flag). `report_run` prints them whatever `quiet` says and appends them to

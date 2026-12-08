@@ -221,22 +221,121 @@ impl fmt::Display for Source {
     }
 }
 
-/// Which layer last set each setting, keyed by the setting's field name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Rank(usize);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Origin {
+    pub source: Source,
+    pub rank: Rank,
+}
+
+impl Origin {
+    fn builtin() -> Self {
+        Self {
+            source: Source::Default,
+            rank: Rank::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Run {
+    origin: Origin,
+    len: usize,
+}
+
 #[derive(Clone, Debug, Default)]
-pub struct Provenance(BTreeMap<&'static str, Source>);
+pub struct Provenance {
+    fields: BTreeMap<&'static str, Vec<Run>>,
+    config: BTreeMap<String, Origin>,
+    layers: usize,
+}
 
 impl Provenance {
-    pub fn set(&mut self, field: &'static str, source: Source) {
-        self.0.insert(field, source);
+    fn next_rank(&mut self) -> Rank {
+        self.layers += 1;
+        Rank(self.layers)
     }
 
-    pub fn get(&self, field: &str) -> Option<&Source> {
-        self.0.get(field)
+    fn replace(&mut self, field: &'static str, origin: Origin) {
+        self.fields.insert(field, vec![Run { origin, len: 1 }]);
     }
 
-    /// The source of a setting nothing above the defaults touched.
+    fn append(&mut self, field: &'static str, before: usize, origin: Origin, len: usize) {
+        let runs = self.fields.entry(field).or_default();
+        let recorded: usize = runs.iter().map(|run| run.len).sum();
+
+        if recorded < before {
+            runs.push(Run {
+                origin: Origin::builtin(),
+                len: before - recorded,
+            });
+        }
+        runs.push(Run { origin, len });
+    }
+
+    fn set_config(&mut self, key: String, origin: Origin) {
+        self.config.insert(key, origin);
+    }
+
+    fn origins(&self, field: &str) -> Vec<&Origin> {
+        if field == "config" {
+            let mut origins: Vec<&Origin> = self.config.values().collect();
+
+            origins.sort_by_key(|origin| origin.rank);
+            return origins;
+        }
+        self.fields
+            .get(field)
+            .into_iter()
+            .flatten()
+            .map(|run| &run.origin)
+            .collect()
+    }
+
+    pub fn sources(&self, field: &str) -> Vec<Source> {
+        let mut sources: Vec<Source> = Vec::new();
+
+        for origin in self.origins(field) {
+            if !sources.contains(&origin.source) {
+                sources.push(origin.source.clone());
+            }
+        }
+        sources
+    }
+
     pub fn source_of(&self, field: &str) -> Source {
-        self.get(field).cloned().unwrap_or(Source::Default)
+        self.origins(field)
+            .last()
+            .map_or(Source::Default, |origin| origin.source.clone())
+    }
+
+    pub fn rank(&self, field: &str) -> Rank {
+        self.origins(field)
+            .last()
+            .map_or(Rank::default(), |origin| origin.rank)
+    }
+
+    pub fn element_rank(&self, field: &str, index: usize) -> Rank {
+        let mut end = 0;
+
+        for run in self.fields.get(field).into_iter().flatten() {
+            end += run.len;
+            if index < end {
+                return run.origin.rank;
+            }
+        }
+        Rank::default()
+    }
+
+    pub fn config_origin(&self, key: &str) -> Option<&Origin> {
+        self.config.get(key)
+    }
+
+    pub fn config_rank(&self, key: &str) -> Rank {
+        self.config_origin(key)
+            .map_or(Rank::default(), |origin| origin.rank)
     }
 }
 
@@ -260,13 +359,13 @@ macro_rules! settings {
             fn merge_replacing(
                 &mut self,
                 higher: Settings,
-                source_of: &dyn Fn(&'static str) -> Source,
+                origin_of: &dyn Fn(&'static str) -> Origin,
                 provenance: &mut Provenance,
             ) {
                 $(
                     if higher.$field.is_some() {
                         self.$field = higher.$field;
-                        provenance.set(stringify!($field), source_of(stringify!($field)));
+                        provenance.replace(stringify!($field), origin_of(stringify!($field)));
                     }
                 )*
             }
@@ -391,24 +490,32 @@ impl Settings {
         source_of: &dyn Fn(&'static str) -> Source,
         provenance: &mut Provenance,
     ) {
-        if let Some(config) = higher.config.take() {
-            let merged = self.config.get_or_insert_with(BTreeMap::new);
+        let rank = provenance.next_rank();
+        let origin_of = |field: &'static str| Origin {
+            source: source_of(field),
+            rank,
+        };
 
-            merged.extend(config);
-            provenance.set("config", source_of("config"));
+        if let Some(config) = higher.config.take() {
+            for key in config.keys() {
+                provenance.set_config(key.clone(), origin_of("config"));
+            }
+            self.config.get_or_insert_with(BTreeMap::new).extend(config);
         }
         if let Some(presets) = higher.presets.take() {
-            let merged = self.presets.get_or_insert_with(BTreeMap::new);
-
-            merged.extend(presets);
-            provenance.set("presets", source_of("presets"));
+            self.presets
+                .get_or_insert_with(BTreeMap::new)
+                .extend(presets);
         }
 
         macro_rules! append {
             ($field:ident) => {
                 if let Some(values) = higher.$field.take() {
-                    self.$field.get_or_insert_with(Vec::new).extend(values);
-                    provenance.set(stringify!($field), source_of(stringify!($field)));
+                    let field = stringify!($field);
+                    let list = self.$field.get_or_insert_with(Vec::new);
+
+                    provenance.append(field, list.len(), origin_of(field), values.len());
+                    list.extend(values);
                 }
             };
         }
@@ -420,7 +527,7 @@ impl Settings {
         append!(ignore_path);
         append!(skip_toml);
 
-        self.merge_replacing(higher, source_of, provenance);
+        self.merge_replacing(higher, &origin_of, provenance);
     }
 
     /// The TOML style these settings resolve to. Everything they leave unset
@@ -1019,8 +1126,6 @@ fn read_file(path: &Path) -> Result<Layer> {
     })
 }
 
-/// The settings this run resolves to, with the layer each value came from.
-/// Anything absent is at its built-in default.
 pub fn render(settings: &Settings, provenance: &Provenance, json: bool) -> String {
     if json {
         return render_json(settings, provenance);
@@ -1036,10 +1141,16 @@ pub fn render(settings: &Settings, provenance: &Provenance, json: bool) -> Strin
             return "# the presets this run applied, in order\n".to_string();
         }
 
-        let source = provenance.source_of(field);
-        match source {
-            Source::Environment(_) => format!("# from: {source}\n"),
-            _ => format!("# from: {source}   (${})\n", env_var(field)),
+        let sources = provenance.sources(field);
+        let named = describe(&sources);
+
+        if sources
+            .iter()
+            .any(|source| matches!(source, Source::Environment(_)))
+        {
+            format!("# from: {named}\n")
+        } else {
+            format!("# from: {named}   (${})\n", env_var(field))
         }
     };
 
@@ -1063,15 +1174,46 @@ pub fn render(settings: &Settings, provenance: &Provenance, json: bool) -> Strin
     format!("# rust-formatter settings\n{doc}")
 }
 
-fn render_json(settings: &Settings, provenance: &Provenance) -> String {
-    let sources: BTreeMap<String, String> = Settings::FIELDS
+const MERGED_SOURCES: &str = " + ";
+
+fn describe(sources: &[Source]) -> String {
+    if sources.is_empty() {
+        return Source::Default.to_string();
+    }
+    sources
         .iter()
-        .filter(|field| provenance.get(field).is_some())
-        .map(|field| (key(field), provenance.source_of(field).to_string()))
+        .map(Source::to_string)
+        .collect::<Vec<_>>()
+        .join(MERGED_SOURCES)
+}
+
+fn render_json(settings: &Settings, provenance: &Provenance) -> String {
+    let layers: BTreeMap<String, Vec<String>> = Settings::FIELDS
+        .iter()
+        .map(|field| (key(field), provenance.sources(field)))
+        .filter(|(_, sources)| !sources.is_empty())
+        .map(|(name, sources)| (name, sources.iter().map(Source::to_string).collect()))
         .collect();
+    let sources: BTreeMap<&String, String> = layers
+        .iter()
+        .map(|(name, named)| (name, named.join(MERGED_SOURCES)))
+        .collect();
+    let config_sources: BTreeMap<&String, String> = settings
+        .config
+        .iter()
+        .flat_map(BTreeMap::keys)
+        .filter_map(|name| {
+            provenance
+                .config_origin(name)
+                .map(|origin| (name, origin.source.to_string()))
+        })
+        .collect();
+
     let document = serde_json::json!({
         "settings": settings,
         "sources": sources,
+        "layers": layers,
+        "config-sources": config_sources,
     });
     format!("{document}\n")
 }
@@ -1344,6 +1486,35 @@ mod tests {
         assert_eq!(
             resolved.provenance.source_of("config"),
             Source::Environment("RUST_FORMATTER_CONFIG".to_string())
+        );
+
+        let file = Source::File(
+            temp.path()
+                .canonicalize()
+                .unwrap()
+                .join("rust-formatter.toml"),
+        );
+
+        assert_eq!(
+            resolved.provenance.sources("exclude"),
+            vec![
+                file.clone(),
+                Source::Environment("RUST_FORMATTER_EXCLUDE".to_string())
+            ]
+        );
+        assert_eq!(
+            resolved.provenance.sources("config"),
+            vec![
+                file.clone(),
+                Source::Environment("RUST_FORMATTER_CONFIG".to_string())
+            ]
+        );
+        assert_eq!(
+            resolved
+                .provenance
+                .config_origin("hard_tabs")
+                .map(|origin| &origin.source),
+            Some(&file)
         );
     }
 
@@ -2132,5 +2303,68 @@ mod tests {
             parsed["sources"]["toml-max-width"],
             "/repo/rust-formatter.toml"
         );
+    }
+
+    #[test]
+    fn a_list_set_in_two_layers_names_both() {
+        let mut settings = Settings::default();
+        let mut provenance = Provenance::default();
+
+        settings.merge_from(
+            parse("exclude = [\"a\"]\n"),
+            &Source::WorkspaceMetadata(PathBuf::from("/repo/Cargo.toml")),
+            &mut provenance,
+        );
+        settings.merge_from(
+            parse("exclude = [\"b\"]\n"),
+            &Source::PackageMetadata(PathBuf::from("/repo/member/Cargo.toml")),
+            &mut provenance,
+        );
+
+        let rendered = render(&settings, &provenance, false);
+        let json = render(&settings, &provenance, true);
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+
+        assert!(
+            rendered.contains(
+                "# from: [workspace.metadata.rust-formatter] in /repo/Cargo.toml + \
+                 [package.metadata.rust-formatter] in /repo/member/Cargo.toml"
+            ),
+            "{rendered}"
+        );
+        assert_eq!(
+            parsed["layers"]["exclude"],
+            serde_json::json!([
+                "[workspace.metadata.rust-formatter] in /repo/Cargo.toml",
+                "[package.metadata.rust-formatter] in /repo/member/Cargo.toml",
+            ])
+        );
+    }
+
+    #[test]
+    fn each_element_of_a_list_keeps_the_rank_of_its_layer() {
+        let mut settings = parse("unset-config = [\"a\"]\n");
+        let mut provenance = Provenance::default();
+
+        settings.merge_from(
+            parse("unset-config = [\"b\", \"c\"]\n"),
+            &Source::File(PathBuf::from("/repo/rust-formatter.toml")),
+            &mut provenance,
+        );
+        settings.merge_from(
+            parse("unset-config = [\"d\"]\n"),
+            &Source::CommandLine,
+            &mut provenance,
+        );
+
+        let ranks: Vec<Rank> = (0..4)
+            .map(|index| provenance.element_rank("unset_config", index))
+            .collect();
+
+        assert_eq!(ranks[0], Rank::default());
+        assert!(ranks[0] < ranks[1]);
+        assert_eq!(ranks[1], ranks[2]);
+        assert!(ranks[2] < ranks[3]);
+        assert_eq!(provenance.rank("unset_config"), ranks[3]);
     }
 }

@@ -854,3 +854,477 @@ fn a_toolchain_file_with_no_channel_is_ignored() {
         assert_eq!(value(&settings(&member, &[]), "toolchain"), None, "{body}");
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Layer {
+    WorkspaceMetadata,
+    PackageMetadata,
+    File,
+    ConfigFile,
+    Environment,
+    CommandLine,
+}
+
+const LAYERS: [Layer; 6] = [
+    Layer::WorkspaceMetadata,
+    Layer::PackageMetadata,
+    Layer::File,
+    Layer::ConfigFile,
+    Layer::Environment,
+    Layer::CommandLine,
+];
+
+#[derive(Clone, Copy, Debug)]
+enum Entry {
+    MaxWidth(u16),
+    Exclude(&'static str),
+    Config(&'static str, &'static str),
+    Unset(&'static str),
+    Edition(&'static str),
+}
+
+#[derive(Default)]
+struct Spelled {
+    max_width: Option<u16>,
+    excludes: Vec<&'static str>,
+    config: Vec<(&'static str, &'static str)>,
+    unsets: Vec<&'static str>,
+    edition: Option<&'static str>,
+}
+
+impl Spelled {
+    fn of(entries: &[Entry]) -> Self {
+        let mut spelled = Self::default();
+
+        for entry in entries {
+            match *entry {
+                Entry::MaxWidth(width) => spelled.max_width = Some(width),
+                Entry::Exclude(pattern) => spelled.excludes.push(pattern),
+                Entry::Config(key, value) => spelled.config.push((key, value)),
+                Entry::Unset(key) => spelled.unsets.push(key),
+                Entry::Edition(edition) => spelled.edition = Some(edition),
+            }
+        }
+        spelled
+    }
+
+    fn array(items: &[&str]) -> String {
+        let quoted: Vec<String> = items.iter().map(|item| format!("\"{item}\"")).collect();
+
+        format!("[{}]", quoted.join(", "))
+    }
+
+    fn inline_config(&self) -> String {
+        let pairs: Vec<String> = self
+            .config
+            .iter()
+            .map(|(key, value)| format!("{key} = \"{value}\""))
+            .collect();
+
+        format!("{{ {} }}", pairs.join(", "))
+    }
+
+    fn table(&self) -> String {
+        let mut lines = Vec::new();
+
+        if let Some(width) = self.max_width {
+            lines.push(format!("toml-max-width = {width}\n"));
+        }
+        if !self.excludes.is_empty() {
+            lines.push(format!("exclude = {}\n", Self::array(&self.excludes)));
+        }
+        if !self.unsets.is_empty() {
+            lines.push(format!("unset-config = {}\n", Self::array(&self.unsets)));
+        }
+        if let Some(edition) = self.edition {
+            lines.push(format!("edition = \"{edition}\"\n"));
+        }
+        if !self.config.is_empty() {
+            lines.push(format!("config = {}\n", self.inline_config()));
+        }
+        lines.concat()
+    }
+
+    fn variables(&self) -> Vec<(&'static str, String)> {
+        let mut variables = Vec::new();
+
+        if let Some(width) = self.max_width {
+            variables.push(("RUST_FORMATTER_TOML_MAX_WIDTH", width.to_string()));
+        }
+        if !self.excludes.is_empty() {
+            variables.push(("RUST_FORMATTER_EXCLUDE", Self::array(&self.excludes)));
+        }
+        if !self.unsets.is_empty() {
+            variables.push(("RUST_FORMATTER_UNSET_CONFIG", Self::array(&self.unsets)));
+        }
+        if let Some(edition) = self.edition {
+            variables.push(("RUST_FORMATTER_EDITION", edition.to_string()));
+        }
+        if !self.config.is_empty() {
+            variables.push(("RUST_FORMATTER_CONFIG", self.inline_config()));
+        }
+        variables
+    }
+
+    fn args(&self) -> Vec<String> {
+        let mut args = Vec::new();
+
+        if let Some(width) = self.max_width {
+            args.push(format!("--toml-max-width={width}"));
+        }
+        args.extend(
+            self.excludes
+                .iter()
+                .map(|pattern| format!("--exclude={pattern}")),
+        );
+        args.extend(
+            self.unsets
+                .iter()
+                .map(|key| format!("--unset-config={key}")),
+        );
+        if let Some(edition) = self.edition {
+            args.push(format!("--edition={edition}"));
+        }
+        args.extend(
+            self.config
+                .iter()
+                .map(|(key, value)| format!("--config={key}={value}")),
+        );
+        args
+    }
+}
+
+struct Layered {
+    root: TempDir,
+    home: TempDir,
+    variables: Vec<(&'static str, String)>,
+    args: Vec<String>,
+}
+
+impl Layered {
+    fn new(layers: &[(Layer, &[Entry])]) -> Self {
+        let root = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        let member = root.path().join("member");
+
+        let mut workspace_table = String::new();
+        let mut package_table = String::new();
+        let mut variables = Vec::new();
+        let mut args = Vec::new();
+
+        fs::create_dir_all(&member).unwrap();
+        fs::write(member.join("loose.toml"), "key = 1\n").unwrap();
+        for (layer, entries) in layers {
+            let spelled = Spelled::of(entries);
+
+            match layer {
+                Layer::WorkspaceMetadata => {
+                    workspace_table =
+                        format!("\n[workspace.metadata.rust-formatter]\n{}", spelled.table());
+                }
+                Layer::PackageMetadata => {
+                    package_table =
+                        format!("\n[package.metadata.rust-formatter]\n{}", spelled.table());
+                }
+                Layer::File => {
+                    fs::write(member.join("rust-formatter.toml"), spelled.table()).unwrap();
+                }
+                Layer::ConfigFile => {
+                    let path = root.path().join("override.toml");
+
+                    fs::write(&path, spelled.table()).unwrap();
+                    args.push(format!("--config-file={}", path.display()));
+                }
+                Layer::Environment => variables = spelled.variables(),
+                Layer::CommandLine => args.extend(spelled.args()),
+            }
+        }
+        fs::write(
+            root.path().join("Cargo.toml"),
+            format!("[workspace]\nmembers = [\"member\"]\n{workspace_table}"),
+        )
+        .unwrap();
+        fs::write(
+            member.join("Cargo.toml"),
+            format!("[package]\nname = \"member\"\nversion = \"0.1.0\"\n{package_table}"),
+        )
+        .unwrap();
+
+        Self {
+            root,
+            home,
+            variables,
+            args,
+        }
+    }
+
+    fn root(&self) -> std::path::PathBuf {
+        fs::canonicalize(self.root.path()).unwrap()
+    }
+
+    fn member(&self) -> std::path::PathBuf {
+        self.root().join("member")
+    }
+
+    fn command(&self, run: &[&str]) -> std::process::Output {
+        let home = self.home.path();
+        let mut cmd = Command::cargo_bin("rust-formatter").unwrap();
+
+        cmd.env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", home)
+            .env("XDG_CONFIG_HOME", home.join("config"))
+            .env("CARGO_HOME", home.join("cargo"))
+            .env("RUST_FORMATTER_CACHE_DIR", cache_dir())
+            .envs(self.variables.iter().map(|(name, value)| (*name, value)))
+            .current_dir(self.member())
+            .args(run)
+            .args(&self.args)
+            .arg("loose.toml");
+        cmd.output().unwrap()
+    }
+
+    fn print_settings(&self) -> serde_json::Value {
+        let output = self.command(&["--print-settings", "--message-format=json", "--toml-only"]);
+        let stdout = String::from_utf8(output.stdout).unwrap();
+
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_str(&stdout).unwrap()
+    }
+
+    fn verbose_line(&self, label: &str) -> String {
+        let output = self.command(&["-v", "--check", "--toml-only"]);
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let prefix = format!("{label}: ");
+
+        assert!(matches!(output.status.code(), Some(0 | 1)), "{stderr}");
+        stderr
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix))
+            .unwrap_or_else(|| panic!("no `{label}` line in {stderr}"))
+            .to_string()
+    }
+
+    fn label(&self, layer: Layer, variable: &str) -> String {
+        match layer {
+            Layer::WorkspaceMetadata => format!(
+                "[workspace.metadata.rust-formatter] in {}",
+                self.root().join("Cargo.toml").display()
+            ),
+            Layer::PackageMetadata => format!(
+                "[package.metadata.rust-formatter] in {}",
+                self.member().join("Cargo.toml").display()
+            ),
+            Layer::File => self
+                .member()
+                .join("rust-formatter.toml")
+                .display()
+                .to_string(),
+            Layer::ConfigFile => self.root().join("override.toml").display().to_string(),
+            Layer::Environment => format!("${variable}"),
+            Layer::CommandLine => "command line".to_string(),
+        }
+    }
+}
+
+fn layer_pairs() -> impl Iterator<Item = (Layer, Layer)> {
+    LAYERS.iter().enumerate().flat_map(|(index, lower)| {
+        LAYERS[index + 1..]
+            .iter()
+            .map(move |upper| (*lower, *upper))
+    })
+}
+
+const LOWER: &[Entry] = &[
+    Entry::MaxWidth(70),
+    Entry::Exclude("lower/**"),
+    Entry::Config("imports_granularity", "Item"),
+    Entry::Config("imports_layout", "Vertical"),
+    Entry::Config("group_imports", "One"),
+    Entry::Unset("hex_literal_case"),
+];
+
+const UPPER: &[Entry] = &[
+    Entry::MaxWidth(90),
+    Entry::Exclude("upper/**"),
+    Entry::Config("imports_granularity", "Module"),
+    Entry::Config("hex_literal_case", "Upper"),
+    Entry::Unset("group_imports"),
+];
+
+#[test]
+fn every_layer_pair_ranks_a_scalar_a_list_and_a_map_key_with_their_sources() {
+    for (lower, upper) in layer_pairs() {
+        let layered = Layered::new(&[(lower, LOWER), (upper, UPPER)]);
+        let pair = format!("{lower:?} under {upper:?}");
+
+        let printed = layered.print_settings();
+        let settings = &printed["settings"];
+        let layers = &printed["layers"];
+        let config_sources = &printed["config-sources"];
+
+        assert_eq!(settings["toml-max-width"], 90, "{pair}");
+        assert_eq!(
+            printed["sources"]["toml-max-width"],
+            layered.label(upper, "RUST_FORMATTER_TOML_MAX_WIDTH"),
+            "{pair}"
+        );
+
+        assert_eq!(
+            settings["exclude"],
+            serde_json::json!(["lower/**", "upper/**"]),
+            "{pair}"
+        );
+        assert_eq!(
+            layers["exclude"],
+            serde_json::json!([
+                layered.label(lower, "RUST_FORMATTER_EXCLUDE"),
+                layered.label(upper, "RUST_FORMATTER_EXCLUDE"),
+            ]),
+            "{pair}"
+        );
+
+        assert_eq!(
+            settings["config"]["imports_granularity"], "Module",
+            "{pair}"
+        );
+        assert_eq!(settings["config"]["imports_layout"], "Vertical", "{pair}");
+        assert_eq!(
+            config_sources["imports_granularity"],
+            layered.label(upper, "RUST_FORMATTER_CONFIG"),
+            "{pair}"
+        );
+        assert_eq!(
+            config_sources["imports_layout"],
+            layered.label(lower, "RUST_FORMATTER_CONFIG"),
+            "{pair}"
+        );
+    }
+}
+
+#[test]
+fn every_layer_pair_lets_an_unset_drop_only_what_ranks_at_or_below_it() {
+    for (lower, upper) in layer_pairs() {
+        let layered = Layered::new(&[(lower, LOWER), (upper, UPPER)]);
+
+        assert_eq!(
+            layered.verbose_line("config"),
+            "hex_literal_case=Upper,imports_granularity=Module,imports_layout=Vertical",
+            "{lower:?} under {upper:?}"
+        );
+    }
+}
+
+#[test]
+fn every_layer_pair_ranks_the_two_edition_spellings() {
+    for (lower, upper) in layer_pairs() {
+        let pair = format!("{lower:?} under {upper:?}");
+
+        let config_over_top_level = Layered::new(&[
+            (lower, &[Entry::Edition("2018")]),
+            (upper, &[Entry::Config("edition", "2015")]),
+        ]);
+        let top_level_over_config = Layered::new(&[
+            (lower, &[Entry::Config("edition", "2015")]),
+            (upper, &[Entry::Edition("2018")]),
+        ]);
+
+        assert_eq!(
+            config_over_top_level.verbose_line("edition"),
+            "2015",
+            "{pair}"
+        );
+        assert_eq!(
+            top_level_over_config.verbose_line("edition"),
+            "2018",
+            "{pair}"
+        );
+    }
+}
+
+#[test]
+fn an_unset_drops_what_its_own_layer_set() {
+    for layer in LAYERS {
+        let layered = Layered::new(&[(
+            layer,
+            &[
+                Entry::Config("group_imports", "One"),
+                Entry::Unset("group_imports"),
+            ],
+        )]);
+
+        assert_eq!(
+            layered.verbose_line("config"),
+            "imports_granularity=Crate",
+            "{layer:?}"
+        );
+    }
+}
+
+#[test]
+fn both_edition_spellings_from_one_file_apply_the_top_level_one() {
+    let layered = Layered::new(&[(
+        Layer::File,
+        &[Entry::Edition("2018"), Entry::Config("edition", "2015")],
+    )]);
+
+    assert_eq!(layered.verbose_line("edition"), "2018");
+}
+
+#[test]
+fn a_typed_preset_outranks_a_file_and_a_metadata_toolchain_outranks_rustup() {
+    let layered = Layered::new(&[(Layer::File, &[Entry::MaxWidth(70)])]);
+    let output = layered.command(&[
+        "--print-settings",
+        "--message-format=json",
+        "--preset=narrow-tabs",
+    ]);
+    let printed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+
+    assert_eq!(printed["settings"]["toml-max-width"], 60);
+    assert_eq!(printed["sources"]["toml-max-width"], "preset narrow-tabs");
+
+    let temp = workspace(
+        "",
+        "\n[package.metadata.rust-formatter]\ntoolchain = \"beta\"\n",
+    );
+    let member = temp.path().join("member");
+
+    fs::write(
+        temp.path().join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"stable\"\n",
+    )
+    .unwrap();
+
+    let assert = formatter()
+        .env("RUSTUP_TOOLCHAIN", "nightly-2026-06-01")
+        .env("RUSTUP_TOOLCHAIN_SOURCE", "cli")
+        .current_dir(&member)
+        .args(["--print-settings", "--toml-only", "."])
+        .assert()
+        .success();
+    let rendered = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+
+    assert_eq!(value(&rendered, "toolchain").as_deref(), Some("\"beta\""));
+}
+
+#[test]
+fn a_typed_array_option_is_printed_as_an_array() {
+    let layered = Layered::new(&[(Layer::CommandLine, &[])]);
+    let output = layered.command(&[
+        "--print-settings",
+        "--message-format=json",
+        "--config=ignore=[\"generated/**\", \"vendor/**\"]",
+    ]);
+    let printed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+
+    assert_eq!(
+        printed["settings"]["config"]["ignore"],
+        serde_json::json!(["generated/**", "vendor/**"])
+    );
+}

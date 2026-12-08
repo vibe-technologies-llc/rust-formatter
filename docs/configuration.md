@@ -295,6 +295,22 @@ the environment variable that would override it. Anything absent is at its
 built-in default. It runs before the flag-combination checks, so it still
 describes a configuration that would be refused.
 
+A value more than one layer built -- a list that accumulated, or a `[config]`
+table merged key by key -- names every layer that contributed, lowest first,
+joined with ` + `:
+
+```
+# from: [workspace.metadata.rust-formatter] in /repo/Cargo.toml + [package.metadata.rust-formatter] in /repo/member/Cargo.toml   ($RUST_FORMATTER_EXCLUDE)
+exclude = ["vendor/**", "generated/**"]
+```
+
+The JSON form is one object: `settings` holds the resolved values, `sources`
+maps each setting that is not at its default to that same ` + `-joined text,
+`layers` maps it to the list of layers, lowest first, and `config-sources` maps
+each rustfmt option in `config` to the one layer its value came from. A
+`--config` value written as a TOML array (`--config 'ignore=["a"]'`) is printed
+as an array.
+
 `-v` names the configuration sources that were read, in the order they applied;
 the environment appears as each variable that supplied a setting.
 
@@ -310,6 +326,14 @@ configuration.
   `unset-config` and `rust-style`. An exclude is a rule about the tree rather
   than an answer that can be superseded, which is also how rustfmt's own
   `ignore` list is folded into `--exclude`.
+- **An unset ranks like a value.** `unset-config` drops a rustfmt option only
+  when the value in force came from the same layer or a lower one, and only
+  ever drops it from `config`, `rust-style` and the built-in
+  `group_imports`/`imports_granularity`. A repository's
+  `unset-config = ["imports_granularity"]` therefore still yields to
+  `--config imports_granularity=Item` or `RUST_FORMATTER_CONFIG`, while a
+  `--unset-config` drops whatever any file set. A preset's unset ranks where
+  the preset applies, just below the layer that named it.
 - **Presets accumulate.** Each layer's `preset` list applies just below that
   layer, so a preset named by a lower layer stays in force under a higher one
   that names another; the higher layer's presets and keys win where both set
@@ -345,9 +369,15 @@ built-in default. A typed `--edition` outranks both.
 
 An `edition` inside a `[config]` table is not that fallback: it is a rustfmt
 option like the rest of the table, and applies the way a typed `--edition`
-does, above `rustfmt.toml` and every package's `edition`. A typed `--edition`
-that disagrees with it is refused. When a source also sets the top-level
-`edition`, that value is the one applied, at the same rank.
+does, above `rustfmt.toml` and every package's `edition`.
+
+When both spellings are present, the one from the higher layer wins and
+applies at that same rank, above `rustfmt.toml` and every package's `edition`:
+`--config edition=2018` outranks `edition = "2021"` in a `rust-formatter.toml`,
+and a typed `--edition 2018` outranks `edition = "2021"` in a file's `[config]`
+table. Within one layer the top-level `edition` is the one applied, except on
+the command line, where `--edition` and `--config edition=` that disagree are
+refused. `style-edition` and `--config style_edition=` are ranked the same way.
 
 A rustfmt option that *this* rustfmt does not have is treated by where it came
 from. Typed on the command line it is a typo, and fatal. Named by a configuration

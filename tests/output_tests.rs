@@ -748,7 +748,7 @@ fn an_array_valued_config_option_reaches_rustfmt() {
         .assert()
         .success()
         .stderr(predicates::str::contains(
-            r#"config file: skip_macro_invocations=["a","b"]"#,
+            r#"config file: skip_macro_invocations=["a", "b"]"#,
         ));
 }
 

@@ -18,8 +18,17 @@ Lowest first: built-in defaults; `rust-toolchain.toml` (sets `toolchain` only); 
 manifest's `[workspace.metadata.rust-formatter]`; the package manifest's
 `[package.metadata.rust-formatter]`; a discovered `rust-formatter.toml` / `.rust-formatter.toml`;
 `--config-file`; `RUST_FORMATTER_*`; typed flags. `settings::resolve` builds it and records a
-`Provenance` per field, which `--print-settings` shows.
+`Provenance`, which `--print-settings` shows: an `Origin` (source and `Rank`) per scalar, per run
+of list elements and per `[config]` key. Each merged layer, preset included, takes the next
+`Rank`, so ranks order layers exactly as they applied; `Provenance::sources` lists every layer a
+merged value came from.
 
+- `unset-config` is ranked per element: `cli::layered_config` drops a rustfmt option only when
+  the value in force (from `config`, `rust-style` or `DEFAULT_CONFIGS`, which rank lowest) has a
+  rank at or below the unset's.
+- The two edition spellings (`edition` and `config.edition`, likewise `style-edition`) are
+  reconciled by rank in `cli::reconcile`: the higher layer wins, and the top-level key wins
+  within a layer, except that on the command line a disagreement is `EditionConflict`.
 - A preset applies immediately below the layer that named it, so it never discards that layer's own
   keys. Presets accumulate across layers; a higher layer's `[presets]` definition of the same name
   replaces the lower one whole. Built-ins are in `settings::builtin_preset` / `BUILTIN_PRESETS`.

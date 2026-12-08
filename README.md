@@ -856,8 +856,11 @@ rust-formatter --print-settings --message-format json
 ```
 
 Under `--message-format json` that is one `{"settings": …, "sources": …}`
-object, not the envelope a run prints: `settings` holds the resolved values and
-`sources` names the layer each value that is not a default came from.
+object, not the envelope a run prints: `settings` holds the resolved values,
+`sources` names the layer each value that is not a default came from (every
+layer, joined with ` + `, for a list or table several layers built), `layers`
+lists those layers, and `config-sources` names the layer of each rustfmt option
+in `config`.
 
 `--print-config` is a different question: it asks *rustfmt* for its own resolved
 configuration.
