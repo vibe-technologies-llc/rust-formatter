@@ -28,7 +28,7 @@ rust-formatter --check    # print a diff and exit 1 if anything is unformatted
   - Formats TOML under `.cargo/` and `.config/` at any depth. Skips `.git/`, cargo build directories, vendored trees, and any directory that contains `.cargo-checksum.json`.
   - A build directory is identified by evidence, not by name: cargo's `CACHEDIR.TAG`, a resolved `CARGO_TARGET_DIR` / `build.target-dir`, or a `target/` sitting next to a `Cargo.toml`. A source module called `target` is formatted like any other.
   - The search for the owning `Cargo.toml` stops at the enclosing git repository and never reaches `$HOME`, so a stray `~/Cargo.toml` cannot turn a scratch directory into a project. Outside a repository, a `Cargo.toml` above the start directory is used only when the same user owns it.
-  - A file argument that is a symlink is formatted through the link: the target is rewritten and the link stays. A walk, `--staged` and `--since` do not follow file symlinks, so a linked file outside the tree is left alone.
+  - A file argument that is a symlink is formatted through the link: the target is rewritten and the link stays. `--files-from` entries are file arguments and are followed the same way. A walk, `--staged` and `--since` do not follow file symlinks, so a linked file outside the tree is left alone.
 - **CI / Check Mode**: Full `--check` support for exit-code based verification in CI/CD workflows.
 - **TOML formatting**: Formats `.toml` files in-process (no extra toolchain). An inline table stays on one line while it fits in 100 columns and wraps past that, the same rule arrays follow; single-key tables such as `{ path = "..." }` collapse to dotted keys (`project.path = "..."`) wherever a dotted key fits, and keep their braces where one does not, as in an array element (`{ triple = "..." }`). Extra blank lines are collapsed, `#` comments get a leading space, and the padding inside a key path or a table header goes (`[  a  .  b  ]` becomes `[a.b]`); comments keep their place, including the ones sitting just before a closing `]` or `}`. Indentation, width, array and inline-table layout, trailing commas, blank lines before table headers, bare-key normalization and cargo-aware ordering are all configurable, and `--style-guide` implements the `Cargo.toml` chapter of the Rust Style Guide in full -- see [TOML style](#toml-style) and [docs/toml-style.md](docs/toml-style.md). A `# fmt: off` comment exempts everything up to the matching `# fmt: on` from all of it, byte for byte -- the TOML counterpart of `#[rustfmt::skip]`. `Cargo.lock`, `clippy.toml`, `rustfmt.toml`, and `.rustfmt.toml` are skipped by default; see `--skip-toml` and `--no-default-toml-skips`.
 - **Full crate versions** (opt-in): `rust-formatter --full-versions` resolves `Cargo.toml` dependency requirements against the crates.io sparse index and writes them out in full (`"4.6"` becomes `"4.6.6"`), keeping the `^`/`~`/`=` operator and cargo's own meaning for it. It honours the manifest's `rust-version`, cargo's proxy, timeout, CA-bundle and offline settings, reads cargo's on-disk index before the network, and says what it left alone and why. `--upgrade` bumps requirements that are already complete. See [Dependency versions](#dependency-versions) and [docs/versions.md](docs/versions.md).
@@ -349,7 +349,7 @@ By default, rust-formatter prints one summary line to stderr:
   `Format failed: 1 error` when some files could not be processed; the errors themselves are
   printed above it, and the exit code is `2`
 - `Previewed: ...` after `--emit stdout`, which writes nothing and so reports no verdict
-- `Nothing to format` when every path named resolved to no formattable file
+- `Nothing to format` when the one path named is a file the TOML skip list excludes, such as `rustfmt.toml`. A directory with nothing formattable is an error and exits `2`, and a selection you narrowed (`--include`, `--exclude`, `--rust-only`, `--staged`, `--since`, `--files-from`, or more than one path) that matches nothing exits `0` without a line
 
 A run that rewrote nothing never claims otherwise, so `Formatted 3 files` means
 three files changed on disk. When nothing changed there is no count to report
@@ -430,15 +430,19 @@ One JSON document on stdout, with all human output suppressed:
 ```
 
 Every `path` is absolute, whatever form the path was given in on the command
-line. `status` is `formatted`, `needs-formatting` or `error`. Only files the run
+line, except in `--stdin` mode, where it is `<stdin>`, or the
+`--stdin-filepath` exactly as typed. `status` is `formatted`, `needs-formatting` or `error`. Only files the run
 reached a verdict about are listed; `summary.selected` counts everything the
 selection covered. Diffs embedded here are never colored.
 
 `errors` is data, not prose. Every entry carries a stable `code` --
 `toml-parse`, `rustfmt-diagnostic`, `tool-failed`, `io` and so on -- and a
 `path`, `line` and `column` whenever the failure has them, so a consumer never
-has to take a rendered sentence apart. `warnings` remains an array of strings, and
-every warning of the run is in it, the toolchain notes (a stable rustfmt, a missing
+has to take a rendered sentence apart. `warnings` is the opposite: an array of
+rendered sentences, some with a `warning: ` prefix already in them (a TOML 1.1-only
+construct under `--toml-version 1.0`, rustfmt's own warnings), and the
+`--full-versions` lines, whose structured form is the `versions` array. Every
+warning of the run is in it, the toolchain notes (a stable rustfmt, a missing
 cargo) included; stderr stays empty. A `files` entry may carry a `note` where a
 `diff` would not say what is wrong (`line endings only`).
 
@@ -482,8 +486,10 @@ printf 'fn  main( ){}\n' | rust-formatter --stdin
 rust-formatter --stdin --stdin-filepath src/lib.rs < src/lib.rs
 ```
 
-`--stdin` reads the buffer, formats it and writes the result to stdout, leaving
-stderr empty -- which is what an editor's format-on-save, an LSP wrapper or vim's
+`--stdin` reads the buffer, formats it and writes the result to stdout, with
+nothing on stderr unless the run has a warning to give (a `--toml-version 1.0`
+finding, say) or fails, and under `--message-format json` not
+even then -- which is what an editor's format-on-save, an LSP wrapper or vim's
 `formatprg` needs. `--stdin-filepath` names the buffer so the language is picked
 from the extension and the edition from the owning `Cargo.toml`; without it the
 input is treated as Rust. `--stdin --check` exits `1` when the buffer would
@@ -1055,7 +1061,7 @@ A bad TOML file does not stop the rest of the tree: every file that cannot be pa
 - A file without a final newline gets the usual `\ No newline at end of file` marker on its old side, and its diff applies cleanly: the new side ends in exactly the one newline a write run leaves.
 - A file whose only difference is its line endings (`--config newline_style=Windows` on an LF file, or a file mixing the two) has no text diff to show. It is still counted and fails the check, with a note on stderr -- `<path>: line endings only: would be rewritten with CRLF line endings` -- and, in JSON, a `note` on its `files` entry instead of a `diff`.
 - `-U`/`--diff-context` sets the lines of context around each hunk, the way `diff -U` does. It defaults to `3`, and `-U 0` prints changed lines alone.
-- A file rustfmt cannot parse is reported on its own line as `<path>:<line>:<column>: <message>`, one error per file, exactly as an unparseable TOML file is.
+- A file rustfmt cannot parse is reported as `Error: <path>:<line>:<column>: <message>` followed by rustfmt's snippet of the offending lines, one error per file; an unparseable TOML file is reported as `Error: Failed to parse TOML file <path>: ...` with its own snippet. The summary line counts them (`Check failed: 1 error`) and the exit code is `2`.
 - Summary line goes to stderr and is still `Check failed: …` unless `-q`.
 - `--list-different` replaces both diffs with a plain list of paths.
 - `--stdin --check` reports on the buffer alone and prints nothing in human output; `--message-format json` carries the diff.

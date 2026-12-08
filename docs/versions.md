@@ -323,7 +323,7 @@ and `warnings`:
 {
   "versions": [
     {
-      "path": "Cargo.toml",
+      "path": "/work/app/Cargo.toml",
       "crate": "serde",
       "section": "dependencies",
       "requirement": "1",
@@ -333,7 +333,7 @@ and `warnings`:
       "completed": "1.0.229"
     },
     {
-      "path": "Cargo.toml",
+      "path": "/work/app/Cargo.toml",
       "crate": "local",
       "section": "dependencies",
       "requirement": "",
@@ -346,6 +346,6 @@ and `warnings`:
 }
 ```
 
-`outcome` is `completed`, `unchanged` or `skipped`. `completed` carries the new
+`path` is absolute, as it is everywhere in the envelope. `outcome` is `completed`, `unchanged` or `skipped`. `completed` carries the new
 requirement; `reason` carries the skip. `line` and `column` are absent when the
 layout moved the entry out from under the parse the position was read from.

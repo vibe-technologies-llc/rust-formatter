@@ -106,11 +106,6 @@ pub fn run(options: &FormatterOptions, streams: &Streams<'_>) -> i32 {
     run_reporting(options, streams).0
 }
 
-/// [`run`], and the paths it rewrote.
-///
-/// `--watch` needs the second half: an event for a file this run just wrote is
-/// not a reason to run again, and a formatter that never reached a fixed point
-/// would otherwise chase its own writes forever.
 pub fn run_reporting(options: &FormatterOptions, streams: &Streams<'_>) -> (i32, Vec<PathBuf>) {
     let mut written = Vec::new();
 

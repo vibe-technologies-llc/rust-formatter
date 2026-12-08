@@ -44,3 +44,6 @@ paths:
   without it the buffer is Rust, located at the working directory. BOM and CRLF survive the round
   trip. `--stdin --check` exits `1` and prints nothing.
 - `--emit stdout` previews exactly one file without writing it.
+- `lib::run_reporting` is `run` plus `FormatResult::changed_paths`: the files the run rewrote, or under
+  `--check` the files that would change. `--watch` does not call it; `watch::run` ends in the same
+  `report_run` as a single run.
