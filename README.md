@@ -452,7 +452,10 @@ which shape to expect:
 
 A run that fails outright reports that as JSON too: the envelope carries the
 failure in `errors`, `exit_code` is `2`, and stderr stays empty. That includes a
-configuration file or environment variable that cannot be read (`config`) and a
+configuration file or environment variable that cannot be read (`unknown-setting`,
+`invalid-setting`, `setting-out-of-range`, `env-setting-out-of-range`,
+`invalid-env-value`, `nested-preset`, `builtin-preset-redefined` or
+`metadata-not-a-table`) and a
 combination of flags or values the run refuses (`usage`). Only what the argument
 parser itself rejects -- an unknown flag, a missing or malformed value, two flags
 it declares as conflicting -- stays a plain `error:` on stderr, since the parser

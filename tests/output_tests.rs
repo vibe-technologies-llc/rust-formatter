@@ -1566,7 +1566,7 @@ fn a_configuration_failure_is_reported_as_json_too() {
 
     assert_eq!(value["mode"], "check");
     assert_eq!(value["exit_code"], 2);
-    assert_eq!(value["errors"][0]["code"], "config");
+    assert_eq!(value["errors"][0]["code"], "unknown-setting");
     assert!(
         value["errors"][0]["path"]
             .as_str()
@@ -1592,7 +1592,7 @@ fn a_configuration_failure_honours_json_from_the_environment() {
     );
 
     assert_eq!(value["mode"], "list-files");
-    assert_eq!(value["errors"][0]["code"], "config");
+    assert_eq!(value["errors"][0]["code"], "unknown-setting");
 }
 
 #[test]

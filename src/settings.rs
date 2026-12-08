@@ -12,7 +12,7 @@ use crate::{
     cargo_config::EnvLookup,
     config::RustStyle,
     detector,
-    error::{Error, Result},
+    error::{Error, Result, SettingsSite, ValueRange},
     output::{ColorChoice, MessageFormat},
     selection::Languages,
     toml_style::{
@@ -48,16 +48,20 @@ struct OutOfRange {
     allowed: RangeInclusive<i64>,
 }
 
-impl fmt::Display for OutOfRange {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "`{}` is not in {}..={}",
-            self.value,
-            self.allowed.start(),
-            self.allowed.end()
-        )
+impl OutOfRange {
+    fn range(&self) -> ValueRange {
+        ValueRange {
+            value: self.value,
+            min: *self.allowed.start(),
+            max: *self.allowed.end(),
+        }
     }
+}
+
+struct RangeViolation {
+    preset: Option<String>,
+    key: String,
+    range: ValueRange,
 }
 
 /// The environment variable a setting reads, derived from its own name so the
@@ -291,9 +295,9 @@ macro_rules! settings {
                     }
                 )*
                 if let Some(found) = out.out_of_range() {
-                    return Err(Error::Config {
-                        path: PathBuf::from(format!("${}", env_var(found.field))),
-                        message: found.to_string(),
+                    return Err(Error::EnvSettingOutOfRange {
+                        variable: env_var(found.field),
+                        range: found.range(),
                     });
                 }
                 Ok(out)
@@ -497,24 +501,28 @@ impl Settings {
         })
     }
 
-    fn range_violation(&self) -> Option<String> {
-        let describe = |found: OutOfRange| format!("{}: {found}", key(found.field));
-        self.out_of_range().map(describe).or_else(|| {
-            self.presets.iter().flatten().find_map(|(name, preset)| {
-                preset
-                    .out_of_range()
-                    .map(|found| format!("preset `{name}`: {}", describe(found)))
+    fn range_violation(&self) -> Option<RangeViolation> {
+        let describe = |preset: Option<String>, found: OutOfRange| RangeViolation {
+            preset,
+            key: key(found.field),
+            range: found.range(),
+        };
+        self.out_of_range()
+            .map(|found| describe(None, found))
+            .or_else(|| {
+                self.presets.iter().flatten().find_map(|(name, preset)| {
+                    preset
+                        .out_of_range()
+                        .map(|found| describe(Some(name.clone()), found))
+                })
             })
-        })
     }
 
-    /// A preset that named other presets would need a cycle check to mean
-    /// anything, so it is refused instead.
     fn reject_nesting(&self, path: &Path, name: &str) -> Result<()> {
         if self.preset.is_some() || self.presets.is_some() {
-            return Err(Error::Config {
+            return Err(Error::NestedPreset {
                 path: path.to_path_buf(),
-                message: format!("preset `{name}` names another preset, which is not allowed"),
+                name: name.to_string(),
             });
         }
         Ok(())
@@ -552,73 +560,72 @@ fn parse_env_value<T: serde::de::DeserializeOwned>(name: &str, raw: &str) -> Res
             return Ok(wrapped.value);
         }
     }
-    Err(Error::Config {
-        path: PathBuf::from(format!("${name}")),
-        message: format!("`{raw}` is not a valid value for this setting"),
+    Err(Error::InvalidEnvValue {
+        variable: name.to_string(),
+        value: raw.to_string(),
     })
 }
 
 fn deserialize_file(path: &Path, source: &str) -> Result<Settings> {
-    let settings = toml_edit::de::from_str::<Settings>(source)
-        .map_err(|err| config_error(path, source, &err))?;
+    let settings = toml_edit::de::from_str::<Settings>(source).map_err(|err| {
+        let site = err
+            .span()
+            .and_then(|span| crate::error::line_column(source, span.start))
+            .map_or(SettingsSite::Unplaced, |(line, column)| {
+                SettingsSite::Position { line, column }
+            });
+
+        setting_error(path, site, err)
+    })?;
     match settings.range_violation() {
-        Some(message) => Err(Error::Config {
-            path: path.to_path_buf(),
-            message,
-        }),
+        Some(violation) => Err(range_error(path, SettingsSite::Unplaced, violation)),
         None => Ok(settings),
     }
 }
 
-/// A metadata table, deserialized without a position: `DocumentMut` has already
-/// dropped its spans, so any offset reported here would point into a rendering
-/// of the table rather than into the manifest. The table's name locates it
-/// instead.
 fn deserialize_table(path: &Path, label: &str, table: &toml_edit::Table) -> Result<Settings> {
     let mut doc = toml_edit::DocumentMut::new();
 
     *doc.as_table_mut() = table.clone();
 
-    let table_error = |message: String| Error::Config {
-        path: path.to_path_buf(),
-        message: format!("{label}: {message}"),
-    };
+    let site = || SettingsSite::Table(label.to_string());
     let settings = toml_edit::de::from_document::<Settings>(doc)
-        .map_err(|err| table_error(shorten(err.message())))?;
+        .map_err(|err| setting_error(path, site(), err))?;
     match settings.range_violation() {
-        Some(message) => Err(table_error(message)),
+        Some(violation) => Err(range_error(path, site(), violation)),
         None => Ok(settings),
     }
 }
 
-fn config_error(path: &Path, source: &str, err: &toml_edit::de::Error) -> Error {
-    let position = err
-        .span()
-        .and_then(|span| crate::error::line_column(source, span.start));
-    let message = match position {
-        Some((line, column)) => format!("{line}:{column}: {}", shorten(err.message())),
-        None => shorten(err.message()),
-    };
-    Error::Config {
+fn range_error(path: &Path, site: SettingsSite, violation: RangeViolation) -> Error {
+    Error::SettingOutOfRange {
         path: path.to_path_buf(),
-        message,
+        site,
+        preset: violation.preset,
+        key: violation.key,
+        range: violation.range,
     }
 }
 
-/// serde answers an unknown key with all fifty-odd it would have accepted, which
-/// buries the one that was meant. Name the nearest instead.
-fn shorten(message: &str) -> String {
-    let Some(rest) = message.strip_prefix("unknown field `") else {
-        return message.to_string();
-    };
-    let Some((found, _)) = rest.split_once('`') else {
-        return message.to_string();
-    };
-    match nearest(found) {
-        Some(suggestion) => format!("unknown setting `{found}`; did you mean `{suggestion}`?"),
-        None => format!(
-            "unknown setting `{found}`. Run `rust-formatter --print-settings` to see the settings there are."
-        ),
+fn setting_error(path: &Path, site: SettingsSite, err: toml_edit::de::Error) -> Error {
+    let unknown = err
+        .message()
+        .strip_prefix("unknown field `")
+        .and_then(|rest| rest.split_once('`'))
+        .map(|(found, _)| found.to_string());
+
+    match unknown {
+        Some(found) => Error::UnknownSetting {
+            path: path.to_path_buf(),
+            site,
+            suggestion: nearest(&found),
+            found,
+        },
+        None => Error::InvalidSetting {
+            path: path.to_path_buf(),
+            site,
+            source: Box::new(err),
+        },
     }
 }
 
@@ -886,9 +893,9 @@ fn collect_presets(layers: &[Layer], from_env: &Settings) -> Result<BTreeMap<Str
         };
         for (name, body) in presets {
             if BUILTIN_PRESETS.contains(&name.as_str()) {
-                return Err(Error::Config {
+                return Err(Error::BuiltinPresetRedefined {
                     path: source_path(source),
-                    message: format!("`{name}` is a built-in preset and cannot be redefined"),
+                    name: name.clone(),
                 });
             }
             body.reject_nesting(&source_path(source), name)?;
@@ -986,9 +993,9 @@ fn metadata_table(manifest: &Path, path: &[&str]) -> Result<Option<Settings>> {
 
     let label = format!("[{}.{METADATA_KEY}]", path.join("."));
     let Ok(table) = item.clone().into_table() else {
-        return Err(Error::Config {
+        return Err(Error::MetadataNotATable {
             path: manifest.to_path_buf(),
-            message: format!("{label} is not a table"),
+            label,
         });
     };
     deserialize_table(manifest, &label, &table).map(Some)
@@ -1935,6 +1942,153 @@ mod tests {
 
         assert!(err.contains("unknown setting `wibble`"), "{err}");
         assert!(!err.contains("did you mean"), "{err}");
+    }
+
+    fn resolve_failure(dir: &Path, map: &HashMap<String, OsString>) -> Error {
+        resolve(dir, &lookup(map), &SettingsCli::default()).unwrap_err()
+    }
+
+    #[test]
+    fn a_misspelled_key_reports_its_own_code_and_position() {
+        let err = deserialize_file(Path::new("<test>"), "\nsort_deps = true\n").unwrap_err();
+        let diagnostic = err.diagnostic();
+
+        assert_eq!(diagnostic.code, "unknown-setting");
+        assert_eq!(diagnostic.path, Some(Path::new("<test>")));
+        assert_eq!(diagnostic.line, Some(2));
+        assert_eq!(diagnostic.column, Some(1));
+        assert_eq!(
+            diagnostic.message,
+            "unknown setting `sort_deps`; did you mean `sort-deps`?"
+        );
+        assert!(matches!(
+            err,
+            Error::UnknownSetting { suggestion: Some(ref suggestion), .. } if suggestion == "sort-deps"
+        ));
+    }
+
+    #[test]
+    fn a_value_of_the_wrong_type_reports_its_own_code() {
+        let err = deserialize_file(Path::new("<test>"), "toml-max-width = \"wide\"\n").unwrap_err();
+        let diagnostic = err.diagnostic();
+
+        assert_eq!(diagnostic.code, "invalid-setting");
+        assert_eq!(diagnostic.line, Some(1));
+        assert!(err.to_string().starts_with("<test>: 1:"), "{err}");
+    }
+
+    #[test]
+    fn a_file_value_out_of_range_reports_its_own_code() {
+        let err = deserialize_file(Path::new("<test>"), "toml-max-width = 0\n").unwrap_err();
+
+        assert_eq!(err.diagnostic().code, "setting-out-of-range");
+        assert_eq!(
+            err.to_string(),
+            "<test>: toml-max-width: `0` is not in 1..=4096"
+        );
+
+        let err = deserialize_file(Path::new("<test>"), "[presets.house]\ntoml-max-width = 0\n")
+            .unwrap_err();
+
+        assert_eq!(err.diagnostic().code, "setting-out-of-range");
+        assert_eq!(
+            err.to_string(),
+            "<test>: preset `house`: toml-max-width: `0` is not in 1..=4096"
+        );
+    }
+
+    #[test]
+    fn an_environment_value_out_of_range_reports_its_own_code() {
+        let map = env_from(&[("RUST_FORMATTER_TOML_MAX_WIDTH", "0")]);
+        let err = Settings::from_env(&lookup(&map)).unwrap_err();
+
+        assert_eq!(err.diagnostic().code, "env-setting-out-of-range");
+        assert!(matches!(
+            err,
+            Error::EnvSettingOutOfRange { ref variable, .. } if variable == "RUST_FORMATTER_TOML_MAX_WIDTH"
+        ));
+    }
+
+    #[test]
+    fn an_unreadable_environment_value_reports_its_own_code() {
+        let map = env_from(&[("RUST_FORMATTER_TOML_MAX_WIDTH", "wide")]);
+        let err = Settings::from_env(&lookup(&map)).unwrap_err();
+
+        assert_eq!(err.diagnostic().code, "invalid-env-value");
+        assert_eq!(
+            err.to_string(),
+            "$RUST_FORMATTER_TOML_MAX_WIDTH: `wide` is not a valid value for this setting"
+        );
+    }
+
+    #[test]
+    fn a_refused_preset_definition_reports_its_own_code() {
+        let temp = tempdir().unwrap();
+        let map = env_from(&[]);
+
+        fs::write(
+            temp.path().join("rust-formatter.toml"),
+            "[presets.cargo]\nsort-keys = true\n",
+        )
+        .unwrap();
+
+        let err = resolve_failure(temp.path(), &map);
+
+        assert_eq!(err.diagnostic().code, "builtin-preset-redefined");
+        assert!(matches!(
+            err,
+            Error::BuiltinPresetRedefined { ref name, .. } if name == "cargo"
+        ));
+
+        fs::write(
+            temp.path().join("rust-formatter.toml"),
+            "[presets.house]\npreset = [\"cargo\"]\n",
+        )
+        .unwrap();
+
+        let err = resolve_failure(temp.path(), &map);
+
+        assert_eq!(err.diagnostic().code, "nested-preset");
+        assert!(matches!(
+            err,
+            Error::NestedPreset { ref name, .. } if name == "house"
+        ));
+    }
+
+    #[test]
+    fn a_metadata_failure_reports_its_own_code_and_names_its_table() {
+        let temp = tempdir().unwrap();
+        let map = env_from(&[]);
+        let manifest = temp.path().join("Cargo.toml");
+
+        fs::write(
+            &manifest,
+            "[package]\nname = \"x\"\nversion = \"0.1.0\"\n\n[package.metadata]\nrust-formatter = 3\n",
+        )
+        .unwrap();
+
+        let err = resolve_failure(temp.path(), &map);
+
+        assert_eq!(err.diagnostic().code, "metadata-not-a-table");
+        assert!(matches!(
+            err,
+            Error::MetadataNotATable { ref label, .. } if label == "[package.metadata.rust-formatter]"
+        ));
+
+        fs::write(
+            &manifest,
+            "[package]\nname = \"x\"\nversion = \"0.1.0\"\n\n[package.metadata.rust-formatter]\nwibble = 1\n",
+        )
+        .unwrap();
+
+        let err = resolve_failure(temp.path(), &map);
+
+        assert_eq!(err.diagnostic().code, "unknown-setting");
+        assert!(
+            err.diagnostic()
+                .message
+                .starts_with("[package.metadata.rust-formatter]: unknown setting `wibble`")
+        );
     }
 
     #[test]

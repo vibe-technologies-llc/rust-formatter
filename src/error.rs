@@ -1,6 +1,6 @@
 use std::{
     any::Any,
-    io,
+    fmt, io,
     path::{Path, PathBuf},
 };
 
@@ -147,8 +147,53 @@ pub enum Error {
     )]
     ConflictingIgnore { path: PathBuf, option: String },
 
-    #[error("{}: {message}", .path.display())]
-    Config { path: PathBuf, message: String },
+    #[error(
+        "{}: {site}{}",
+        .path.display(),
+        unknown_setting_text(.found, .suggestion.as_deref())
+    )]
+    UnknownSetting {
+        path: PathBuf,
+        site: SettingsSite,
+        found: String,
+        suggestion: Option<String>,
+    },
+
+    #[error("{}: {site}{}", .path.display(), .source.message())]
+    InvalidSetting {
+        path: PathBuf,
+        site: SettingsSite,
+        #[source]
+        source: Box<toml_edit::de::Error>,
+    },
+
+    #[error(
+        "{}: {site}{}{key}: {range}",
+        .path.display(),
+        preset_prefix(.preset.as_deref())
+    )]
+    SettingOutOfRange {
+        path: PathBuf,
+        site: SettingsSite,
+        preset: Option<String>,
+        key: String,
+        range: ValueRange,
+    },
+
+    #[error("${variable}: {range}")]
+    EnvSettingOutOfRange { variable: String, range: ValueRange },
+
+    #[error("${variable}: `{value}` is not a valid value for this setting")]
+    InvalidEnvValue { variable: String, value: String },
+
+    #[error("{}: preset `{name}` names another preset, which is not allowed", .path.display())]
+    NestedPreset { path: PathBuf, name: String },
+
+    #[error("{}: `{name}` is a built-in preset and cannot be redefined", .path.display())]
+    BuiltinPresetRedefined { path: PathBuf, name: String },
+
+    #[error("{}: {label} is not a table", .path.display())]
+    MetadataNotATable { path: PathBuf, label: String },
 
     #[error("unknown preset `{name}`.\nKnown presets: {known}")]
     UnknownPreset { name: String, known: String },
@@ -244,6 +289,52 @@ pub enum ToolchainFault {
 
     #[error("it contains a control character")]
     ControlCharacter,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SettingsSite {
+    Position { line: usize, column: usize },
+    Table(String),
+    Unplaced,
+}
+
+impl fmt::Display for SettingsSite {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Position { line, column } => write!(f, "{line}:{column}: "),
+            Self::Table(label) => write!(f, "{label}: "),
+            Self::Unplaced => Ok(()),
+        }
+    }
+}
+
+impl SettingsSite {
+    fn line_column(&self) -> (Option<usize>, Option<usize>) {
+        match self {
+            Self::Position { line, column } => (Some(*line), Some(*column)),
+            Self::Table(_) | Self::Unplaced => (None, None),
+        }
+    }
+
+    fn locate(&self, text: String) -> String {
+        match self {
+            Self::Position { .. } => text,
+            Self::Table(_) | Self::Unplaced => format!("{self}{text}"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ValueRange {
+    pub value: i64,
+    pub min: i64,
+    pub max: i64,
+}
+
+impl fmt::Display for ValueRange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "`{}` is not in {}..={}", self.value, self.min, self.max)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
@@ -354,27 +445,8 @@ impl Error {
     /// name itself here would report as the wrong kind, so every arm is written
     /// out rather than defaulted.
     pub fn diagnostic(&self) -> Diagnostic<'_> {
-        fn plain(code: &'static str, message: String) -> Diagnostic<'static> {
-            Diagnostic {
-                code,
-                path: None,
-                line: None,
-                column: None,
-                message,
-            }
-        }
-        fn at<'a>(code: &'static str, path: &'a Path, message: String) -> Diagnostic<'a> {
-            Diagnostic {
-                code,
-                path: Some(path),
-                line: None,
-                column: None,
-                message,
-            }
-        }
-
-        let plain = |code| plain(code, self.to_string());
-        let at = |code, path| at(code, path, self.to_string());
+        let plain = |code| detached(code, self.to_string());
+        let at = |code, path| attached(code, path, self.to_string());
 
         match self {
             Self::RustupNotFound => plain("rustup-not-found"),
@@ -417,13 +489,37 @@ impl Error {
             },
             Self::UnknownRustfmtOption { .. } => plain("unknown-rustfmt-option"),
             Self::ConflictingIgnore { path, .. } => at("conflicting-ignore", path),
-            Self::Config { path, message } => Diagnostic {
-                code: "config",
-                path: Some(path),
-                line: None,
-                column: None,
-                message: message.clone(),
-            },
+            Self::UnknownSetting {
+                path,
+                site,
+                found,
+                suggestion,
+            } => located(
+                "unknown-setting",
+                path,
+                site,
+                unknown_setting_text(found, suggestion.as_deref()),
+            ),
+            Self::InvalidSetting { path, site, source } => {
+                located("invalid-setting", path, site, source.message().to_string())
+            }
+            Self::SettingOutOfRange {
+                path,
+                site,
+                preset,
+                key,
+                range,
+            } => located(
+                "setting-out-of-range",
+                path,
+                site,
+                format!("{}{key}: {range}", preset_prefix(preset.as_deref())),
+            ),
+            Self::EnvSettingOutOfRange { .. } => plain("env-setting-out-of-range"),
+            Self::InvalidEnvValue { .. } => plain("invalid-env-value"),
+            Self::NestedPreset { path, .. } => at("nested-preset", path),
+            Self::BuiltinPresetRedefined { path, .. } => at("builtin-preset-redefined", path),
+            Self::MetadataNotATable { path, .. } => at("metadata-not-a-table", path),
             Self::UnknownPreset { .. } => plain("unknown-preset"),
             Self::RegistryLookup { .. } => plain("registry-lookup"),
             Self::ToolFailed { .. } => plain("tool-failed"),
@@ -437,24 +533,64 @@ impl Error {
             Self::StagedContentConverted { path } => at("staged-content-converted", path),
             Self::StdinIsATerminal => plain("stdin-is-a-terminal"),
             Self::ThreadPanicked { .. } => plain("thread-panicked"),
-            Self::FormatPanicked { path, message } => Diagnostic {
-                code: "format-panicked",
-                path: Some(path),
-                line: None,
-                column: None,
-                message: format!("panicked: {message}"),
-            },
+            Self::FormatPanicked { path, message } => {
+                attached("format-panicked", path, format!("panicked: {message}"))
+            }
             Self::PreviewNotSingleFile { .. } => plain("preview-not-single-file"),
-            Self::Io { path, source } => Diagnostic {
-                code: "io",
-                path: Some(path),
-                line: None,
-                column: None,
-                message: source.to_string(),
-            },
+            Self::Io { path, source } => attached("io", path, source.to_string()),
             Self::Usage(_) => plain("usage"),
         }
     }
+}
+
+fn detached(code: &'static str, message: String) -> Diagnostic<'static> {
+    Diagnostic {
+        code,
+        path: None,
+        line: None,
+        column: None,
+        message,
+    }
+}
+
+fn attached<'a>(code: &'static str, path: &'a Path, message: String) -> Diagnostic<'a> {
+    Diagnostic {
+        code,
+        path: Some(path),
+        line: None,
+        column: None,
+        message,
+    }
+}
+
+fn unknown_setting_text(found: &str, suggestion: Option<&str>) -> String {
+    match suggestion {
+        Some(suggestion) => format!("unknown setting `{found}`; did you mean `{suggestion}`?"),
+        None => format!(
+            "unknown setting `{found}`. Run `rust-formatter --print-settings` to see the settings there are."
+        ),
+    }
+}
+
+fn located<'a>(
+    code: &'static str,
+    path: &'a Path,
+    site: &SettingsSite,
+    text: String,
+) -> Diagnostic<'a> {
+    let (line, column) = site.line_column();
+
+    Diagnostic {
+        code,
+        path: Some(path),
+        line,
+        column,
+        message: site.locate(text),
+    }
+}
+
+fn preset_prefix(preset: Option<&str>) -> String {
+    preset.map_or_else(String::new, |name| format!("preset `{name}`: "))
 }
 
 fn panic_message(payload: &(dyn Any + Send)) -> String {
