@@ -42,29 +42,6 @@ Wrong output, lost content, crashes and unsafe behaviour in code that ships. Fou
 
 ## Runs, errors and panics
 
-- [builder] **Unverified files count as clean, and unreadable files in JSON check exit 1** (low)
-  - Where: `src/runner.rs:2557-2560`, `:2925-2928` (`unconfirmed` only feeds `record_clean`),
-    `:2514-2519` (`check_one` returns `NeedsFormatting` for an unreadable file), `:2883-2890`
-    (`unsettled` gives only a note `-q` hides).
-  - What goes wrong: a file rustfmt returned no text for is counted as processed with exit 0. An
-    unreadable file in `--check --message-format json` reports "needs formatting" (exit 1) instead
-    of an error (exit 2). An oscillating file is written as formatted, and the next `--check` fails.
-  - Fix: warn on `unconfirmed`, report unreadable files as errors, and consider failing `--check`
-    for unverified files.
-  - Done when: JSON variants of the unreadable-file tests assert exit 2, and a rustfmt shim covers
-    `unconfirmed` and `unsettled`.
-
-- [builder] **rustfmt subprocesses: a broken pipe hides the diagnostic, and nothing times out**
-  (low)
-  - Where: `src/runner.rs:4693-4704` (`write_all(..)?` returns before `wait_with_output`), every
-    spawn site (`:2691`, `:3026`, `:3054`, `:3466`, `:4683`).
-  - What goes wrong: a rustfmt that rejects an argument and exits before reading a stdin over 64 KiB
-    gives "Broken pipe" instead of its own message, and the child is left unreaped. A hung rustfmt or
-    a cargo waiting on a lock blocks its worker forever, and `--fail-fast` cannot cancel it.
-  - Fix: on a write error, still wait and prefer the child's stderr (or feed stdin from a thread).
-    Add a deadline that kills the child, or document that there is none.
-  - Done when: a shim that exits at once on a 100 KiB stdin yields its own message.
-
 - [builder] **A caught panic still prints Rust's default message on stderr** (low)
   - Where: `src/main.rs`, `src/bin/cargo-rust-formatter.rs` (no panic hook); `pool::catch`.
   - What goes wrong: a panic is now caught and reported per file (`format-panicked`), but the
@@ -74,14 +51,6 @@ Wrong output, lost content, crashes and unsafe behaviour in code that ships. Fou
   - Fix: install a panic hook in both binaries that records the message and location for the catch
     site to report, and prints nothing itself (or only under `RUST_BACKTRACE`).
   - Done when: a binary-level JSON run that panics leaves stderr empty.
-
-- [builder] **A failed rustfmt chunk under `--check` drops earlier chunks' findings** (low)
-  - Where: `src/runner.rs` `check_chunks`, `check_chunks_by_text`.
-  - What goes wrong: one chunk whose rustfmt invocation fails returns early, so files an earlier
-    chunk of the same job found unformatted are not reported, and `--check` can exit 2 without
-    listing them.
-  - Fix: record the failing chunk as an error and keep the findings, as `write_chunks` now does.
-  - Done when: a shim that fails on the second chunk still reports the first chunk's findings.
 
 ## Selection and git
 
