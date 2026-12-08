@@ -317,8 +317,11 @@ The `rustfmt.toml` in question is the one rustfmt itself would read: the nearest
 `rustfmt.toml` or `.rustfmt.toml` above the file, and when there is none, the one
 in the home directory and then in the user's configuration directory
 (`$XDG_CONFIG_HOME/rustfmt`, `~/Library/Application Support/rustfmt` on macOS,
-`%APPDATA%\rustfmt` on Windows). Whichever it is, it is part of the cache key
-and is carried into the temporary file an array-valued `--config` option needs.
+`%APPDATA%\rustfmt` on Windows). Whichever it is, it is part of the cache key,
+is carried into the temporary file an array-valued `--config` option needs, and
+is otherwise handed to rustfmt by path on every pass. The result is the same
+whatever directory `rust-formatter` is started from: a write, a `--check` and an
+`--emit stdout` of the same file agree.
 
 `edition` is the documented exception, because it is inferred rather than
 chosen. An edition that came from the top-level `edition` key of a configuration

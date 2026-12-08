@@ -28,17 +28,24 @@ paths:
 
 ## Running it
 
-- Never create, modify or leave a `rustfmt.toml`. A project's own one is still loaded by rustfmt;
-  keys passed through `--config` override it, others still apply. When a value cannot be passed on
-  the command line, `rustfmt_config::materialize` writes the project's file plus the overrides into
-  a temporary directory and passes it as `--config-path`, which replaces rustfmt's discovery, so the
-  project's keys must be carried across. A project file with `ignore` cannot be carried (rustfmt
-  roots it at the file's directory) and is refused with `Error::ConflictingIgnore`.
+- Never create, modify or leave a `rustfmt.toml`. A project's own one is still applied; keys
+  passed through `--config` override it, others still apply. `rustfmt_config::Discovery` finds it
+  per file the way rustfmt would (nearest ancestor, then the user-level directories), batches split
+  on it, and `runner::rustfmt_config_path` hands it to rustfmt as `--config-path` on every
+  invocation. That matters for the passes after the first, which feed rustfmt stdin: left to its
+  own discovery there it reads the cwd's config, not the file's, and a write disagrees with
+  `--check`. Every rustfmt call that formats a project file or buffer goes through that helper.
+- When a value cannot be passed on the command line, `rustfmt_config::materialize` writes the
+  project's file plus the overrides into a temporary directory and passes that as `--config-path`
+  instead, which replaces rustfmt's discovery, so the project's keys must be carried across. A
+  project file with `ignore` cannot be carried (rustfmt roots it at the file's directory) and is
+  refused with `Error::ConflictingIgnore`.
 - Files are batched per edition group in chunks bounded by `RUSTFMT_CHUNK_SIZE` and
   `RUSTFMT_ARGV_BUDGET` (Windows caps a command line at 32767 chars).
 - rustfmt does not always settle in one pass (rustfmt#6195 with both import options set), so a file
   is formatted up to `MAX_RUSTFMT_PASSES` times to a fixed point; a write run's own output must be
-  clean under `--check`.
+  clean under `--check`. A later pass that fails still writes what the passes before it produced
+  and reports the failure; it is not counted as unsettled.
 - A file with no owning manifest is formatted at edition 2024 (`DEFAULT_EDITION`), never rustfmt's
   2015 default. A `rustfmt.toml` that names an edition wins, and then no `--edition` is passed.
 - A UTF-8 BOM and CRLF survive (`SourceText`, `NewlineStyle`) unless rustfmt's `newline_style`

@@ -399,12 +399,6 @@ enum TomlFileStatus {
     Failed(Error),
 }
 
-/// Rust files that can share one rustfmt invocation. `edition` is `None` when
-/// no `--edition` is to be passed at all, which is how a project's own
-/// `rustfmt.toml` keeps the last word on it. `project_config` is the
-/// `rustfmt.toml` rustfmt would have discovered for these files, and is carried
-/// only when an option has to travel by `--config-path`, which replaces that
-/// discovery instead of adding to it.
 struct RustBatch {
     edition: Option<String>,
     project_config: Option<PathBuf>,
@@ -1133,6 +1127,34 @@ fn preview_toml(
     Ok(encode_toml_source(&formatted, &source, &options.toml_style))
 }
 
+fn config_scratch(options: &FormatterOptions) -> Result<Option<tempfile::TempDir>> {
+    options
+        .config
+        .needs_config_file()
+        .then(tempfile::TempDir::new)
+        .transpose()
+        .map_err(|err| Error::io("<config>", err))
+}
+
+fn rustfmt_config_path(
+    scratch: Option<&Path>,
+    project: Option<PathBuf>,
+    options: &FormatterOptions,
+) -> Result<Option<PathBuf>> {
+    let Some(dir) = scratch else {
+        return Ok(project);
+    };
+    crate::rustfmt_config::materialize(
+        dir,
+        project.as_deref(),
+        options
+            .config
+            .config_file_options()
+            .map(|(key, value)| (key.to_owned(), value.to_owned())),
+    )
+    .map(Some)
+}
+
 fn preview_rust(
     path: &Path,
     options: &FormatterOptions,
@@ -1145,20 +1167,12 @@ fn preview_rust(
     let project = resolver.project_config(path);
     let newline_style = NewlineStyle::effective(options, project.as_deref());
 
-    let scratch;
-    let config_path = if options.config.needs_config_file() {
-        scratch = tempfile::TempDir::new().map_err(|err| Error::io("<config>", err))?;
-        Some(crate::rustfmt_config::materialize(
-            scratch.path(),
-            project.as_deref(),
-            options
-                .config
-                .config_file_options()
-                .map(|(key, value)| (key.to_owned(), value.to_owned())),
-        )?)
-    } else {
-        project
-    };
+    let scratch = config_scratch(options)?;
+    let config_path = rustfmt_config_path(
+        scratch.as_ref().map(tempfile::TempDir::path),
+        project,
+        options,
+    )?;
     let args = BatchArgs {
         edition: edition.as_deref(),
         config_path: config_path.as_deref(),
@@ -1747,16 +1761,7 @@ fn prepare_rust_plan<'a>(
     let mut resolver = EditionResolver::new(options, metadata);
 
     let batches = batch_rust_files(files, options, &mut resolver);
-
-    // Nothing is written into the project: the merged configuration lives in a
-    // temporary directory that outlives every spawn the run makes and is
-    // removed with it, so the zero-config promise holds.
-    let scratch = options
-        .config
-        .needs_config_file()
-        .then(tempfile::TempDir::new)
-        .transpose()
-        .map_err(|err| Error::io("<config>", err))?;
+    let scratch = config_scratch(options)?;
 
     let total: usize = batches.iter().map(|batch| batch.files.len()).sum();
     let mut prepared = Vec::with_capacity(batches.len());
@@ -1767,22 +1772,16 @@ fn prepare_rust_plan<'a>(
             continue;
         }
 
-        let config_path = match &scratch {
-            Some(dir) => {
-                let group = dir.path().join(index.to_string());
+        let group = scratch
+            .as_ref()
+            .map(|dir| dir.path().join(index.to_string()));
 
-                fs::create_dir_all(&group).map_err(|err| Error::io(&group, err))?;
-                Some(crate::rustfmt_config::materialize(
-                    &group,
-                    batch.project_config.as_deref(),
-                    options
-                        .config
-                        .config_file_options()
-                        .map(|(key, value)| (key.to_owned(), value.to_owned())),
-                )?)
-            }
-            None => None,
-        };
+        if let Some(group) = &group {
+            fs::create_dir_all(group).map_err(|err| Error::io(group, err))?;
+        }
+
+        let config_path =
+            rustfmt_config_path(group.as_deref(), batch.project_config.clone(), options)?;
 
         if options.verbose && !options.quiet {
             let _ = streams.note_line(&format!(
@@ -2959,10 +2958,17 @@ fn write_formatted_rust(
     let mut text = normalize_formatted_rust(after);
 
     let mut settled = text == source.text || rustfmt_passes(options) == 1;
+    let mut later_pass_failure = None;
 
     if !settled {
         for _ in 1..rustfmt_passes(options) {
-            let next = normalize_formatted_rust(&rustfmt_stdin(&text, options, rustfmt, args)?);
+            let next = match rustfmt_stdin(&text, options, rustfmt, args) {
+                Ok(next) => normalize_formatted_rust(&next),
+                Err(err) => {
+                    later_pass_failure = Some(err);
+                    break;
+                }
+            };
 
             if next == text {
                 settled = true;
@@ -2971,23 +2977,22 @@ fn write_formatted_rust(
             text = next;
         }
     }
-    if !settled {
+    if !settled && later_pass_failure.is_none() {
         outcome.unsettled.push(path.to_path_buf());
     }
 
     let text = finish_rust(text, options);
     let encoded = encode_source(&text, source);
 
-    if encoded == original {
-        return Ok(());
+    if encoded != original {
+        atomic_write(path, &encoded).map_err(|err| attributed_to(path, err))?;
+        outcome.changed.push(rust_outcome(
+            &simplify_path(path.to_path_buf()),
+            FileStatus::Formatted,
+            None,
+        ));
     }
-    atomic_write(path, &encoded).map_err(|err| attributed_to(path, err))?;
-    outcome.changed.push(rust_outcome(
-        &simplify_path(path.to_path_buf()),
-        FileStatus::Formatted,
-        None,
-    ));
-    Ok(())
+    later_pass_failure.map_or(Ok(()), Err)
 }
 
 fn rustfmt_passes(options: &FormatterOptions) -> usize {
@@ -4481,23 +4486,12 @@ pub fn print_config(options: &FormatterOptions, probe: Option<&Path>) -> Result<
         }
     };
 
-    // Whatever the run would pass, `--config-path` included, or the report would
-    // describe a run that is not the one about to happen.
-    let config_scratch;
-    let config_path = if options.config.needs_config_file() {
-        config_scratch = tempfile::TempDir::new().map_err(|err| Error::io("<config>", err))?;
-        Some(crate::rustfmt_config::materialize(
-            config_scratch.path(),
-            crate::rustfmt_config::discover(probe_path.parent().unwrap_or(Path::new(".")))
-                .as_deref(),
-            options
-                .config
-                .config_file_options()
-                .map(|(key, value)| (key.to_owned(), value.to_owned())),
-        )?)
-    } else {
-        None
-    };
+    let config_scratch = config_scratch(options)?;
+    let config_path = rustfmt_config_path(
+        config_scratch.as_ref().map(tempfile::TempDir::path),
+        crate::rustfmt_config::discover(probe_path.parent().unwrap_or(Path::new("."))),
+        options,
+    )?;
 
     let mut cmd = Command::new(rustfmt.path());
 
@@ -4606,22 +4600,12 @@ pub fn format_stdin(
 
     let rustfmt = resolve_for_one_off(&options.toolchain, options.cache)?;
 
-    let scratch;
-    let project = stdin_project(options);
-
-    let config_path = if options.config.needs_config_file() {
-        scratch = tempfile::TempDir::new().map_err(|err| Error::io("<config>", err))?;
-        Some(crate::rustfmt_config::materialize(
-            scratch.path(),
-            project.as_deref(),
-            options
-                .config
-                .config_file_options()
-                .map(|(key, value)| (key.to_owned(), value.to_owned())),
-        )?)
-    } else {
-        project
-    };
+    let scratch = config_scratch(options)?;
+    let config_path = rustfmt_config_path(
+        scratch.as_ref().map(tempfile::TempDir::path),
+        stdin_project(options),
+        options,
+    )?;
     let args = BatchArgs {
         edition: options.edition.as_deref(),
         config_path: config_path.as_deref(),
