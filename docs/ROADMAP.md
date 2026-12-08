@@ -11,7 +11,6 @@ deletes `docs/ROADMAP.md`, and `the_roadmap_is_kept` in `tests/doc_tests.rs` fai
 | File | Holds |
 | --- | --- |
 | [BUGS.md](BUGS.md) | Wrong output, lost content, crashes and unsafe behaviour in code that ships |
-| [TESTING.md](TESTING.md) | Tests, oracles, generators and fuzzing that would not catch the bugs that matter |
 | [QUALITY.md](QUALITY.md) | Dependencies, error types, dev tooling and documentation that change no behaviour |
 
 A file for another kind of work is created when its first entry arrives, with a row here.
