@@ -325,16 +325,6 @@ Wrong output, lost content, crashes and unsafe behaviour in code that ships. Fou
 
 ## Dependency versions and the registry
 
-- [builder] **`--upgrade-incompatible` turns `0.0` into a tilde requirement** (medium)
-  - Where: `src/semver.rs:104-114` (prefix fixed at parse time), `:150-155` (`render` ignores the
-    target), `src/versions.rs:245-253`.
-  - What goes wrong: `foo = "0.0"` with `--upgrade --upgrade-incompatible` and `foo 3.1.0` published
-    becomes `"~3.1.0"`, which forbids later 3.x minors. The `~` was only needed while the result
-    stayed at `0.0.x`.
-  - Fix: choose the operator in `render` from the target version.
-  - Done when: a table-driven test over `0.0`, `^0.0`, `0.1`, `~1.2`, `=1.2.3` and `1.*` checks
-    each rendering, end to end through the mock registry.
-
 - [builder] **The index cache is keyed by host only** (medium)
   - Where: `src/registry.rs:156-161`, `:455-466` (drops port and path), `:470-498`
     (`local_index_dir` picks the newest `<host>-*` directory by the directory's own mtime).
@@ -356,25 +346,10 @@ Wrong output, lost content, crashes and unsafe behaviour in code that ships. Fou
     characters) at the settings boundary, and pass `--` before positional names.
   - Done when: a shim test logging one argument per line shows a dash-prefixed channel refused.
 
-- [builder] **Plain `--full-versions` reports `=x.y.z` as pinned** (low)
-  - Where: `src/versions.rs:318-327`, `src/runner.rs:930`.
-  - What goes wrong: without `--upgrade`, every `=1.0.0` is counted as "left alone (pinned)" with a
-    hint to pass `--upgrade-pinned`, which does nothing without `--upgrade`. `docs/versions.md` says
-    `Pinned` applies only under `--upgrade`.
-  - Fix: return `AlreadyComplete` unless upgrading.
-  - Done when: a plain run's stderr for an `=` requirement is asserted.
-
 - [builder] **The index cache ignores `--no-cache` and is written under `--check`** (low)
   - Where: `src/registry.rs:160`, `:244-246`, `:507-509`, `src/runner.rs:232-241`.
   - Fix: pass the run's cache flag into `RegistryOptions`.
   - Done when: the registry cache directory is empty after `--no-cache` and after `--check`.
-
-- [builder] **A proxy URL with credentials is echoed in an error** (low)
-  - Where: `src/registry_http.rs:311-316`.
-  - What goes wrong: a rejected `http://user:pass@host` proxy prints the password to stderr and CI
-    logs.
-  - Fix: redact userinfo before formatting.
-  - Done when: a unit test with a bad proxy URL shows no password.
 
 - [builder] **`on_path` takes any file named `rustfmt` or `cargo`** (low)
   - Where: `src/toolchain.rs:422-427`, `:239-243`.

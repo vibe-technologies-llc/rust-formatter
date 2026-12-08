@@ -18,19 +18,6 @@ audit of 2026-12-07 at `dd65393`. See [ROADMAP.md](ROADMAP.md) for the entry for
   - Done when: `cargo tree --locked -i aws-lc-sys` (and `-i cc`) finds nothing for the default
     features.
 
-- [builder] **Maps keyed by manifest-supplied crate names use `ahash`** (low)
-  - Where: `src/versions.rs:9`, `:176`, `:389`.
-  - What goes wrong: crate names come from repository manifests, which are external input. The
-    project rule keeps the standard DoS-resistant hasher for those keys, even though ahash's random
-    seed makes flooding impractical.
-  - Fix: use `std::collections::HashMap`/`HashSet` there.
-  - Done when: no `AHash*` is keyed by a name read from a manifest.
-
-- [builder] **`serde_json` is listed twice** (low)
-  - Where: `Cargo.toml` `[dependencies]` and `[dev-dependencies]`.
-  - Fix: remove the dev-dependency entry.
-  - Done when: `serde_json` appears once.
-
 ## Error types
 
 - [builder] **`Error::Config` wraps a formatted message** (low)
