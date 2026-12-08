@@ -56,47 +56,6 @@ of 2026-12-07 at `dd65393`. Missing regression tests for a specific bug live wit
     fields from fuzz bytes.
   - Done when: one list of presets drives all three.
 
-## Isolation and silent skips
-
-- [builder] **Skipped tests report as passes** (medium)
-  - Where: `tests/support/toolchain.rs:12-56` (`needs_nightly!`/`needs_stable!` print SKIP and
-    return), about 130 call sites; `tests/integration_tests.rs:2067-2075` (`available_toolchains()`
-    empty means loops that assert nothing); `tests/selection_tests.rs:45-65` (`git_repo` returns
-    false when `git commit` fails, for example under `commit.gpgsign`); `tests/watch_tests.rs:36-43`;
-    `tests/hook_tests.rs:106-116`; `tests/full_versions_tests.rs:119` (about 30 tests gated on nightly
-    though they only read `Cargo.toml`); `tests/encoding_tests.rs:152-155`, `:182-185`;
-    `tests/support/golden.rs:8-10` (`UPDATE_EXPECT=false` regenerates goldens);
-    `tests/corpus_tests.rs:297-305`.
-  - What goes wrong: a nightly without rustfmt, a broken rustup, a global `commit.gpgsign` or a stray
-    `Cargo.toml` above `$TMPDIR` turns whole suites green while nothing ran. nextest hides the SKIP
-    lines of passing tests.
-  - Fix: one environment switch, set by `just all`, that makes every skip panic; commit in fixtures
-    with `-c commit.gpgsign=false -c core.hooksPath=/dev/null`; run full-versions tests with
-    `--toml-only` and drop their nightly gate; accept only `1`/`true` for `UPDATE_EXPECT`; fail the
-    ignored sweeps when they find no files.
-  - Done when: `just all` on a machine without nightly rustfmt fails instead of passing.
-
-- [builder] **Tests inherit the developer's environment** (medium)
-  - Where: `tests/selection_tests.rs:15-20`, `tests/output_tests.rs:20-25`,
-    `tests/integration_tests.rs:2023-2028` and the bare `Command::cargo_bin` calls at
-    `tests/integration_tests.rs:1332-2002`; `tests/full_versions_tests.rs:97-107`, `:757-882`;
-    `tests/hook_tests.rs:58-67`, `:449-485`; `tests/cli_conflicts_tests.rs:28-98`.
-  - What goes wrong:
-    - Nothing clears `RUST_FORMATTER_*`, `HOME`, `XDG_*`, `CARGO_HOME`, the lowercase proxy variables
-      or `GIT_DIR`/`GIT_INDEX_FILE`/`GIT_WORK_TREE`. A user rustfmt config, an exported setting or an
-      `http_proxy` changes results.
-    - Seventeen integration tests write the developer's real cache.
-    - Run from a git hook, `git add` in a fixture can stage into the real index.
-    - The "hook uses its fallback path" test runs whatever `rust-formatter` is on `PATH`.
-    - Refusal tests run in the repository root, so a loosened validation would format the repository
-      and query the real crates.io.
-  - Fix: one helper per suite that does `env_clear()`, re-adds `PATH`, and points `HOME`, `XDG_*`,
-    `CARGO_HOME` and the cache variables at a per-test tempdir. Strip `GIT_*`, set
-    `GIT_CONFIG_GLOBAL=/dev/null`, give the hook test a minimal `PATH`, and run refusal tests in a
-    tempdir with the loopback registry URL.
-  - Done when: the suites pass with `RUST_FORMATTER_EXCLUDE='**'`, `http_proxy=http://127.0.0.1:9`
-    and a `~/.config/rustfmt/rustfmt.toml` with `max_width = 20` all set.
-
 ## Tests that cannot fail for their stated reason
 
 - [builder] **Tautological, racy and root-sensitive tests** (low)
