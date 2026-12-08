@@ -24,7 +24,7 @@ use crate::{
     error::{Error, Result},
     output::{ColorChoice, Emit, ListMode, MessageFormat, Streams},
     pool,
-    registry::{RegistryCli, RegistryOptions},
+    registry::{RegistryCache, RegistryCli, RegistryOptions},
     rust_pass::Pass,
     selection::{self, FileSource, Kind, Languages, Plan, SelectionOptions, Selector},
     semver::PartialVersion,
@@ -236,6 +236,7 @@ impl FormatterOptions {
                 registry_url: self.registry_url.clone(),
                 offline: self.offline,
                 concurrency: self.worker_threads(),
+                cache: RegistryCache::for_run(self.cache, self.check),
             },
         );
         RegistryLookup::new(options, self.lookup_policy(), self.worker_threads())

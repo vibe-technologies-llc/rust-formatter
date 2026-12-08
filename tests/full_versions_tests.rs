@@ -748,6 +748,197 @@ fn the_disk_cache_revalidates_rather_than_refetching() {
     assert_eq!(fixture.registry.hits(), vec!["serde", "serde"]);
 }
 
+fn serde_route(version: &'static str) -> impl Fn(&Request) -> Reply + Send + Sync + 'static {
+    move |request: &Request| match request.name.as_str() {
+        "serde" => {
+            if request.if_none_match.as_deref() == Some("\"same\"") {
+                return Reply::status(304);
+            }
+            Reply::ok(index_jsonl(&[(version, false)])).with_etag("\"same\"")
+        }
+        _ => Reply::status(404),
+    }
+}
+
+fn count_files(dir: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+
+    entries
+        .flatten()
+        .map(|entry| {
+            let path = entry.path();
+
+            if path.is_dir() { count_files(&path) } else { 1 }
+        })
+        .sum()
+}
+
+#[test]
+fn two_registries_on_one_host_keep_separate_caches() {
+    needs_nightly!();
+
+    let first = Fixture::new(serde_route("1.2.3"));
+    let second = Fixture::new(serde_route("1.7.0"));
+
+    write_project(first.path(), "[dependencies]\nserde = \"1\"\n");
+    write_project(second.path(), "[dependencies]\nserde = \"1\"\n");
+
+    first.run().assert().success();
+
+    second
+        .run()
+        .env("RUST_FORMATTER_REGISTRY_CACHE_DIR", first.cache.path())
+        .assert()
+        .success();
+
+    assert!(
+        first.text().contains("serde = \"1.2.3\""),
+        "{}",
+        first.text()
+    );
+    assert!(
+        second.text().contains("serde = \"1.7.0\""),
+        "{}",
+        second.text()
+    );
+    assert_eq!(second.registry.hits(), vec!["serde"]);
+}
+
+#[test]
+fn an_offline_run_never_reads_another_registrys_cache() {
+    needs_nightly!();
+
+    let first = Fixture::new(serde_route("1.2.3"));
+    let second = Fixture::new(serde_route("1.7.0"));
+
+    write_project(first.path(), "[dependencies]\nserde = \"1\"\n");
+    write_project(second.path(), "[dependencies]\nserde = \"1\"\n");
+
+    first.run().assert().success();
+
+    second
+        .run()
+        .arg("--offline")
+        .env("RUST_FORMATTER_REGISTRY_CACHE_DIR", first.cache.path())
+        .env("CARGO_HOME", second.cache.path().join("cargo-home"))
+        .assert()
+        .success();
+
+    assert!(second.text().contains("serde = \"1\""), "{}", second.text());
+    assert_eq!(second.registry.hits(), Vec::<String>::new());
+}
+
+#[test]
+fn a_run_writes_the_registry_cache_unless_told_not_to() {
+    needs_nightly!();
+
+    let fixture = Fixture::new(serde_route("1.2.3"));
+
+    write_project(fixture.path(), "[dependencies]\nserde = \"1\"\n");
+    fixture.run().assert().success();
+
+    assert_eq!(count_files(fixture.cache.path()), 1);
+}
+
+#[test]
+fn no_cache_leaves_the_registry_cache_untouched() {
+    needs_nightly!();
+
+    let fixture = Fixture::new(serde_route("1.2.3"));
+
+    write_project(fixture.path(), "[dependencies]\nserde = \"1\"\n");
+    fixture.run().arg("--no-cache").assert().success();
+
+    assert!(fixture.text().contains("serde = \"1.2.3\""));
+    assert_eq!(count_files(fixture.cache.path()), 0);
+}
+
+#[test]
+fn no_cache_does_not_read_the_registry_cache_either() {
+    needs_nightly!();
+
+    let fixture = Fixture::new(serde_route("1.2.3"));
+
+    write_project(fixture.path(), "[dependencies]\nserde = \"1\"\n");
+    fixture.run().assert().success();
+
+    write_project(fixture.path(), "[dependencies]\nserde = \"1\"\n");
+    fixture.run().arg("--no-cache").assert().success();
+
+    assert_eq!(fixture.registry.hits(), vec!["serde", "serde"]);
+    assert_eq!(count_files(fixture.cache.path()), 1);
+}
+
+#[test]
+fn check_leaves_the_registry_cache_untouched() {
+    needs_nightly!();
+
+    let fixture = Fixture::new(serde_route("1.2.3"));
+
+    write_project(fixture.path(), "[dependencies]\nserde = \"1\"\n");
+    fixture.run().arg("--check").assert().code(1);
+
+    assert!(fixture.text().contains("serde = \"1\""));
+    assert_eq!(count_files(fixture.cache.path()), 0);
+}
+
+#[test]
+fn offline_prefers_the_newest_cargo_copy_over_the_newest_directory() {
+    needs_nightly!();
+
+    let temp = tempdir().unwrap();
+    let project = temp.path().join("project");
+    let cargo_home = temp.path().join("cargo-home");
+    let index = cargo_home.join("registry").join("index");
+
+    fs::create_dir_all(&project).unwrap();
+    write_project(&project, "[dependencies]\nserde = \"1\"\n");
+
+    let place = |directory: &str, version: &str, age_seconds: u64| {
+        let entry = index
+            .join(directory)
+            .join(".cache")
+            .join("se")
+            .join("rd")
+            .join("serde");
+
+        fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        fs::write(&entry, cargo_index_cache(&[(version, false)])).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&entry)
+            .unwrap()
+            .set_modified(
+                std::time::SystemTime::now() - std::time::Duration::from_secs(age_seconds),
+            )
+            .unwrap();
+    };
+
+    place("index.crates.io-aaaaaaaaaaaaaaaa", "1.2.3", 10);
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    place("index.crates.io-zzzzzzzzzzzzzzzz", "1.0.0", 1_000_000);
+
+    Command::cargo_bin("rust-formatter")
+        .unwrap()
+        .env("CARGO_HOME", &cargo_home)
+        .env(
+            "RUST_FORMATTER_REGISTRY_CACHE_DIR",
+            temp.path().join("cache"),
+        )
+        .env_remove("RUST_FORMATTER_CRATES_IO_URL")
+        .arg("--full-versions")
+        .arg("--offline")
+        .arg(&project)
+        .assert()
+        .success();
+
+    let text = fs::read_to_string(project.join("Cargo.toml")).unwrap();
+
+    assert!(text.contains("serde = \"1.2.3\""), "{text}");
+}
+
 #[test]
 fn a_rate_limited_request_is_retried() {
     needs_nightly!();

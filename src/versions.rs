@@ -417,7 +417,7 @@ mod tests {
     use semver::Version;
 
     use super::*;
-    use crate::registry::{RegistryCli, RegistrySource};
+    use crate::registry::{RegistryCache, RegistryCli, RegistrySource};
 
     fn entry(version: &str, yanked: bool, rust_version: Option<&str>) -> IndexEntry {
         IndexEntry {
@@ -438,6 +438,7 @@ mod tests {
                 registry_url: Some("http://127.0.0.1:1".to_owned()),
                 offline: true,
                 concurrency: 1,
+                cache: RegistryCache::Off,
             },
         );
         RegistryLookup::new(options, policy, 1).unwrap()
@@ -807,6 +808,7 @@ mod tests {
                 registry_url: None,
                 offline: false,
                 concurrency: 1,
+                cache: RegistryCache::Off,
             },
         );
 

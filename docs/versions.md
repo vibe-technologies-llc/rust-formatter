@@ -226,11 +226,24 @@ release is not the last line and the maximum has to be taken.
 
 The cache lives outside cargo's directories, under
 `$XDG_CACHE_HOME/rust-formatter` (`~/Library/Caches/rust-formatter` on macOS,
-`%LOCALAPPDATA%\rust-formatter\cache` on Windows), in a subdirectory named after
-the index host: `index.crates.io` for crates.io.
-`RUST_FORMATTER_REGISTRY_CACHE_DIR` replaces the base directory, and the host
-subdirectory is still used under it. A cache read or write that fails is never
-an error: it costs a fetch.
+`%LOCALAPPDATA%\rust-formatter\cache` on Windows), in a subdirectory named
+`<host>-<hash>`, where the hash covers the whole index URL (scheme, host, port
+and path, with a trailing slash, credentials and the case of the scheme and host
+ignored). Two registries on one host, or on two ports, never share an entry.
+`RUST_FORMATTER_REGISTRY_CACHE_DIR` replaces the base directory, and the
+subdirectory is still used under it. A bare `<host>` directory left by an
+earlier version is ignored and can be deleted.
+
+`--no-cache` (or `RUST_FORMATTER_CACHE=0`) neither reads nor writes this cache,
+and `--check` reads it but never writes it. A cache read or write that fails is
+never an error: it costs a fetch.
+
+Cargo names its own index directories `<host>-<hash>` with a hash that depends
+on the cargo version, so every such directory of the index's host is read, and
+for each crate the copy with the newest modification time is used. Two
+registries on the same host therefore cannot be told apart offline by cargo's
+directory names alone; an online run is unaffected, because a copy from the
+wrong registry only seeds an `ETag` the server does not recognise.
 
 ### Which index
 

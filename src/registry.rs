@@ -6,6 +6,7 @@ use std::{
 
 use semver::Version;
 use serde::Deserialize;
+use xxhash_rust::xxh3::xxh3_64;
 
 use crate::{
     cargo_config::{CargoConfig, EnvLookup, home_dir},
@@ -93,19 +94,38 @@ pub enum RegistrySource {
     Replaced(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegistryCache {
+    Off,
+    ReadOnly,
+    ReadWrite,
+}
+
+impl RegistryCache {
+    pub fn for_run(enabled: bool, check: bool) -> Self {
+        match (enabled, check) {
+            (false, _) => Self::Off,
+            (true, true) => Self::ReadOnly,
+            (true, false) => Self::ReadWrite,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct RegistryCli {
     pub registry_url: Option<String>,
     pub offline: bool,
     pub concurrency: usize,
+    pub cache: RegistryCache,
 }
 
 pub struct RegistryOptions {
     pub source: RegistrySource,
     pub offline: bool,
     pub http: HttpOptions,
-    pub local_index: Option<PathBuf>,
+    pub local_index: Vec<PathBuf>,
     pub cache_dir: Option<PathBuf>,
+    pub cache: RegistryCache,
     pub warnings: Vec<String>,
 }
 
@@ -161,9 +181,13 @@ impl RegistryOptions {
             user_agent: USER_AGENT.to_owned(),
         };
 
-        let host = index_host(&base);
-        let local_index = host.and_then(|host| local_index_dir(env, host));
-        let cache_dir = cache_dir(env).map(|dir| dir.join(host.unwrap_or("index")));
+        let local_index = index_host(&base).map_or_default(|host| local_index_dirs(env, host));
+        let cache_dir = match cli.cache {
+            RegistryCache::Off => None,
+            RegistryCache::ReadOnly | RegistryCache::ReadWrite => {
+                cache_dir(env).map(|dir| dir.join(cache_dir_name(&base)))
+            }
+        };
 
         if let RegistrySource::Replaced(name) = &source {
             warnings.push(format!(
@@ -178,6 +202,7 @@ impl RegistryOptions {
             http,
             local_index,
             cache_dir,
+            cache: cli.cache,
             warnings,
         }
     }
@@ -187,8 +212,9 @@ pub struct Registry {
     base: String,
     source: RegistrySource,
     http: Option<HttpClient>,
-    local_index: Option<PathBuf>,
+    local_index: Vec<PathBuf>,
     cache_dir: Option<PathBuf>,
+    write_cache: bool,
 }
 
 impl Registry {
@@ -210,7 +236,10 @@ impl Registry {
             source: options.source,
             http,
             local_index: options.local_index,
-            cache_dir: options.cache_dir,
+            cache_dir: options
+                .cache_dir
+                .filter(|_| options.cache != RegistryCache::Off),
+            write_cache: options.cache == RegistryCache::ReadWrite,
         })
     }
 
@@ -227,14 +256,8 @@ impl Registry {
             .cache_dir
             .as_ref()
             .and_then(|dir| read_our_cache(&dir.join(&path)))
-            .or_else(|| {
-                self.local_index
-                    .as_ref()
-                    .and_then(|dir| read_cargo_cache(&dir.join(&path)))
-            });
+            .or_else(|| read_newest_cargo_cache(&self.local_index, &path));
 
-        // A client is built for every source but a replaced one, so no client
-        // here means the run is offline and the local index is all there is.
         let Some(http) = &self.http else {
             return cached.map_or(Err(LookupError::Offline), |entry| {
                 parse_entries(&entry.body)
@@ -247,7 +270,9 @@ impl Registry {
             Ok(Fetched::Body { bytes, etag }) => {
                 let entries = parse_entries(&bytes)?;
 
-                if let Some(dir) = &self.cache_dir {
+                if self.write_cache
+                    && let Some(dir) = &self.cache_dir
+                {
                     write_our_cache(&dir.join(&path), etag.as_deref(), &bytes);
                 }
                 Ok(entries)
@@ -471,36 +496,77 @@ fn index_host(base: &str) -> Option<&str> {
     (!host.is_empty()).then_some(host)
 }
 
-/// Cargo names its index directory `<host>-<hash>`, where the hash is cargo's
-/// own and not reproducible here, so the directory is found by its host prefix.
-fn local_index_dir(env: EnvLookup<'_>, host: &str) -> Option<PathBuf> {
-    let root = cargo_home(env)?.join("registry").join("index");
+fn normalise_base(url: &str) -> String {
+    let trimmed = url.trim().trim_end_matches('/');
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return trimmed.to_owned();
+    };
+
+    let (authority, path) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+
+    format!(
+        "{}://{}{path}",
+        scheme.to_ascii_lowercase(),
+        host.to_ascii_lowercase()
+    )
+}
+
+fn cache_dir_name(base: &str) -> String {
+    let host: String = index_host(base)
+        .unwrap_or("index")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+
+    format!("{host}-{:016x}", xxh3_64(normalise_base(base).as_bytes()))
+}
+
+fn local_index_dirs(env: EnvLookup<'_>, host: &str) -> Vec<PathBuf> {
+    let Some(root) = cargo_home(env).map(|home| home.join("registry").join("index")) else {
+        return Vec::new();
+    };
+    let Ok(entries) = fs::read_dir(root) else {
+        return Vec::new();
+    };
+
     let prefix = format!("{host}-");
-    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    let mut found: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with(&prefix))
+        })
+        .map(|entry| entry.path().join(".cache"))
+        .filter(|cache| cache.is_dir())
+        .collect();
 
-    for entry in fs::read_dir(root).ok()?.flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
+    found.sort();
+    found
+}
 
-        if !name.starts_with(&prefix) {
-            continue;
-        }
+fn read_newest_cargo_cache(dirs: &[PathBuf], path: &str) -> Option<CachedIndex> {
+    dirs.iter()
+        .filter_map(|dir| {
+            let file = dir.join(path);
+            let modified = fs::metadata(&file)
+                .and_then(|meta| meta.modified())
+                .unwrap_or(std::time::UNIX_EPOCH);
 
-        let cache = entry.path().join(".cache");
-
-        if !cache.is_dir() {
-            continue;
-        }
-
-        let modified = entry
-            .metadata()
-            .and_then(|meta| meta.modified())
-            .unwrap_or(std::time::UNIX_EPOCH);
-        if best.as_ref().is_none_or(|(seen, _)| modified > *seen) {
-            best = Some((modified, cache));
-        }
-    }
-    best.map(|(_, path)| path)
+            read_cargo_cache(&file).map(|cached| (modified, cached))
+        })
+        .max_by_key(|(modified, _)| *modified)
+        .map(|(_, cached)| cached)
 }
 
 fn cargo_home(env: EnvLookup<'_>) -> Option<PathBuf> {
@@ -828,6 +894,7 @@ mod tests {
                 registry_url: None,
                 offline: false,
                 concurrency: 4,
+                cache: RegistryCache::ReadWrite,
             },
         );
 
@@ -859,6 +926,7 @@ mod tests {
                 registry_url: None,
                 offline: false,
                 concurrency: 1,
+                cache: RegistryCache::ReadWrite,
             },
         );
 
@@ -887,6 +955,7 @@ mod tests {
                 registry_url: None,
                 offline: false,
                 concurrency: 1,
+                cache: RegistryCache::ReadWrite,
             },
         );
 
@@ -914,8 +983,9 @@ mod tests {
                 allow_cleartext: false,
                 user_agent: USER_AGENT.to_owned(),
             },
-            local_index: None,
+            local_index: Vec::new(),
             cache_dir: None,
+            cache: RegistryCache::Off,
             warnings: Vec::new(),
         })
         .unwrap();
@@ -954,8 +1024,9 @@ mod tests {
                 allow_cleartext: false,
                 user_agent: USER_AGENT.to_owned(),
             },
-            local_index: Some(index),
+            local_index: vec![index],
             cache_dir: None,
+            cache: RegistryCache::Off,
             warnings: Vec::new(),
         })
         .unwrap();
@@ -987,5 +1058,104 @@ mod tests {
         );
         assert_eq!(index_host("http://127.0.0.1:8080/index"), Some("127.0.0.1"));
         assert_eq!(index_host("nonsense"), None);
+    }
+
+    #[test]
+    fn the_cache_directory_names_the_whole_base_url() {
+        let plain = cache_dir_name("http://127.0.0.1:8080/index");
+
+        assert!(plain.starts_with("127.0.0.1-"), "{plain}");
+
+        assert_ne!(plain, cache_dir_name("http://127.0.0.1:8081/index"));
+        assert_ne!(plain, cache_dir_name("http://127.0.0.1:8080/other"));
+        assert_ne!(plain, cache_dir_name("https://127.0.0.1:8080/index"));
+
+        assert_eq!(plain, cache_dir_name("HTTP://127.0.0.1:8080/index/"));
+        assert_eq!(
+            plain,
+            cache_dir_name(" http://user:pw@127.0.0.1:8080/index")
+        );
+        assert_ne!(plain, cache_dir_name("http://127.0.0.1:8080/Index"));
+
+        assert_eq!(cache_dir_name("nonsense"), cache_dir_name("nonsense/"));
+        assert!(cache_dir_name("http://[::1]:80/x").starts_with("__1-"));
+    }
+
+    #[test]
+    fn every_cargo_index_directory_of_the_host_is_a_candidate() {
+        let temp = tempdir().unwrap();
+        let index = temp.path().join("registry").join("index");
+
+        for name in [
+            "index.crates.io-aaaa",
+            "index.crates.io-bbbb",
+            "other.example-cccc",
+            "index.crates.io-without-cache",
+        ] {
+            fs::create_dir_all(index.join(name)).unwrap();
+        }
+        for name in [
+            "index.crates.io-aaaa",
+            "index.crates.io-bbbb",
+            "other.example-cccc",
+        ] {
+            fs::create_dir_all(index.join(name).join(".cache")).unwrap();
+        }
+
+        let map = env_from(&[("CARGO_HOME", temp.path().to_str().unwrap())]);
+        let found = local_index_dirs(&env_lookup(&map), "index.crates.io");
+
+        assert_eq!(
+            found,
+            vec![
+                index.join("index.crates.io-aaaa").join(".cache"),
+                index.join("index.crates.io-bbbb").join(".cache"),
+            ]
+        );
+        assert_eq!(
+            local_index_dirs(&env_lookup(&map), "absent.example"),
+            Vec::<PathBuf>::new()
+        );
+    }
+
+    fn write_cargo_entry(dir: &Path, version: &str, age_seconds: u64) {
+        let path = dir.join(index_path("serde"));
+        let json = format!(r#"{{"name":"serde","vers":"{version}","yanked":false}}"#);
+
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, cargo_cache_bytes("etag: \"a\"", &[(version, &json)])).unwrap();
+
+        let modified = std::time::SystemTime::now() - Duration::from_secs(age_seconds);
+
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+    }
+
+    #[test]
+    fn the_newest_cargo_copy_wins_whatever_the_directory_order_or_mtime() {
+        let temp = tempdir().unwrap();
+        let fresh = temp.path().join("a").join(".cache");
+        let stale = temp.path().join("b").join(".cache");
+
+        write_cargo_entry(&fresh, "1.2.3", 10);
+        std::thread::sleep(Duration::from_millis(20));
+        write_cargo_entry(&stale, "1.0.0", 100_000);
+
+        let path = index_path("serde");
+        let versions = |dirs: &[PathBuf]| {
+            let cached = read_newest_cargo_cache(dirs, &path).unwrap();
+
+            parse_entries(&cached.body).unwrap()[0].version.to_string()
+        };
+
+        assert_eq!(versions(&[fresh.clone(), stale.clone()]), "1.2.3");
+        assert_eq!(versions(&[stale.clone(), fresh]), "1.2.3");
+        assert_eq!(versions(&[stale]), "1.0.0");
+
+        assert!(read_newest_cargo_cache(&[], &path).is_none());
     }
 }

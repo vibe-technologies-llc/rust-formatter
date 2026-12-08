@@ -44,7 +44,9 @@ pub use detector::{TargetKind, detect_target};
 pub use error::{Error, Result};
 pub use git::{GitPlan, GitScope, GitSelection};
 pub use output::{ColorChoice, Emit, ListMode, MessageFormat, Streams};
-pub use registry::{IndexEntry, Registry, RegistryCli, RegistryOptions, RegistrySource};
+pub use registry::{
+    IndexEntry, Registry, RegistryCache, RegistryCli, RegistryOptions, RegistrySource,
+};
 pub use report::{
     DEFAULT_DIFF_CONTEXT, Report, ReportFile, ReportMode, Verdict, escape_control, paint_diff,
     paint_error, paint_summary, paint_verbose, summary_line, unified_diff, verbose_preamble,

@@ -27,10 +27,16 @@ cargo's meaning for it; `--upgrade` also bumps complete ones. The guarantees in 
 
 - Requirements across every manifest are resolved in one batch before formatting starts, each crate
   requested once (`RegistryLookup` memoises per name), concurrency from `-j`.
-- Per crate, `registry.rs` tries its own cache (under `$XDG_CACHE_HOME/rust-formatter/<host>`,
-  base replaced by `RUST_FORMATTER_REGISTRY_CACHE_DIR`), then cargo's on-disk index (read, never
-  written), then a conditional `GET` seeded with either one's `ETag`. Offline, only the two caches
-  are read. A failed cache read or write only costs a fetch. `RUST_FORMATTER_CRATES_IO_URL`
+- Per crate, `registry.rs` tries its own cache (under
+  `$XDG_CACHE_HOME/rust-formatter/<host>-<hash of the normalised base URL>`, base replaced by
+  `RUST_FORMATTER_REGISTRY_CACHE_DIR`), then cargo's on-disk index (read, never written), then a
+  conditional `GET` seeded with either one's `ETag`. Offline, only the two caches are read. A failed
+  cache read or write only costs a fetch. Directories keyed by a bare host from an older version are
+  ignored, not migrated: the cache is disposable.
+- The run's cache flag reaches the registry as `RegistryCache`: `--no-cache` is `Off` (no read, no
+  write), `--check` is `ReadOnly`, anything else `ReadWrite`.
+- Cargo's directory hash is cargo-version dependent and is not reproduced. Every `<host>-*/.cache`
+  of the base URL's host is a candidate and, per crate, the file with the newest mtime wins. `RUST_FORMATTER_CRATES_IO_URL`
   overrides the index base URL for tests.
 - Network settings follow cargo: `.cargo/config.toml` layers from the formatted path upward, then
   `$CARGO_HOME`, with environment overriding (`cargo_config.rs`). Proxies (`http`, `https`,
