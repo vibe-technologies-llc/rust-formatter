@@ -31,26 +31,14 @@ Wrong output, lost content, crashes and unsafe behaviour in code that ships. Fou
   - Done when: these inputs format to a fixed point in one pass with the dotted spelling kept, and
     the generator can produce dotted keys inside braces (TESTING.md).
 
-- [architect] **Sorting moves detached header and group-heading comments** (medium)
-  - Where: `src/toml_sort.rs:229-274` (`reorder`), `:396-438` (`sort_target_array`), `:542`
-    (`leading_blanks` lifts only leading newlines).
-  - What goes wrong (reproduced): with `--sort-tables`, a licence header above a blank line moves
-    down with `[dependencies]` when `[package]` goes first. With `--sort-deps --sort-grouped`, a
-    `# ---- networking ----` heading above a blank line ends up between two entries.
-  - Fix: treat a comment run followed by a blank line as detached. The document's opening block
-    stays at the top, and a group heading stays at the head of its group.
-  - Done when: tests cover the header and the group heading under `--sort-tables` and
-    `--sort-deps --sort-grouped`.
-
-- [architect] **`--sort-grouped` with `--toml-inline-tables section` is not a fixed point**
-  (medium)
-  - Where: `src/toml_sort.rs:280-313`, `:229-274`; pass order at `src/toml_fmt.rs:127` (sort)
-    then `:147` (promote).
-  - What goes wrong: a group-opening blank belongs to a wide inline table that promotion then moves
-    out of the body, so pass 2 sees one group where pass 1 saw two and sorts differently.
-  - Fix: decide groups after promotion, or promote before sorting.
-  - Done when: the reported input (`--sort-deps --sort-grouped --toml-inline-tables section
-    --toml-max-width 60`) is idempotent.
+- [builder] **Entries just after a `# fmt: on` are not sorted** (low)
+  - Where: `src/toml_sort.rs` (how `Guard`/walls split a table body into sortable runs).
+  - What goes wrong: with `# fmt: on` directly above `zzz = 1` / `aaa = 2`, `--sort-deps` leaves
+    the two entries after the region in their written order, though nothing frozen sits between
+    them.
+  - Fix: start a new sortable run after a region ends instead of treating the entry the marker
+    sits on as walled.
+  - Done when: entries after a region are sorted and the region itself stays byte-identical.
 
 ## Runs, errors and panics
 
