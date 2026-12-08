@@ -302,9 +302,9 @@ fn since_selects_committed_and_untracked_changes() {
     git(temp.path(), &["commit", "--quiet", "-m", "change"]);
 
     let untracked = write(&temp.path().join("untracked.toml"), DIRTY);
-    let unchanged = write(&temp.path().join("unchanged.toml"), DIRTY);
+    let later = write(&temp.path().join("later.toml"), DIRTY);
 
-    git(temp.path(), &["add", "unchanged.toml"]);
+    git(temp.path(), &["add", "later.toml"]);
     git(temp.path(), &["commit", "--quiet", "-m", "base"]);
 
     formatter()
@@ -316,8 +316,7 @@ fn since_selects_committed_and_untracked_changes() {
 
     assert_eq!(read(&committed), CLEAN);
     assert_eq!(read(&untracked), CLEAN, "a new file is a change too");
-
-    let _ = unchanged;
+    assert_eq!(read(&later), CLEAN, "committed after the ref");
 }
 
 #[test]
@@ -2099,4 +2098,201 @@ fn a_manifest_inside_the_repository_is_still_found() {
         .assert()
         .success()
         .stderr(predicates::str::contains("target: cargo project"));
+}
+
+// ------------------------------------------------- git scopes and path shapes
+
+#[test]
+fn since_leaves_a_file_committed_at_or_before_the_ref_alone() {
+    let temp = tempdir().unwrap();
+
+    if !git_repo(temp.path()) {
+        return;
+    }
+
+    let old = write(&temp.path().join("old.toml"), DIRTY);
+
+    commit_all(temp.path(), "old");
+
+    let changed = write(&temp.path().join("changed.toml"), DIRTY);
+
+    commit_all(temp.path(), "changed");
+
+    let untracked = write(&temp.path().join("untracked.toml"), DIRTY);
+
+    formatter()
+        .current_dir(temp.path())
+        .args(["--since", "HEAD~1"])
+        .assert()
+        .success();
+
+    assert_eq!(read(&old), DIRTY, "committed at the ref, so not a change");
+    assert_eq!(read(&changed), CLEAN);
+    assert_eq!(read(&untracked), CLEAN);
+
+    formatter()
+        .current_dir(temp.path())
+        .args(["--check", "--since", "HEAD"])
+        .assert()
+        .success();
+
+    assert_eq!(read(&old), DIRTY);
+}
+
+#[test]
+fn a_staged_rename_is_formatted_under_its_new_name_and_a_staged_delete_is_skipped() {
+    for scope in [ListedScope::Staged, ListedScope::Since] {
+        let temp = tempdir().unwrap();
+
+        if !git_repo(temp.path()) {
+            return;
+        }
+
+        let bystander = write(&temp.path().join("bystander.toml"), DIRTY);
+
+        write(&temp.path().join("before.toml"), DIRTY);
+        write(&temp.path().join("doomed.toml"), DIRTY);
+        commit_all(temp.path(), "base");
+
+        git(temp.path(), &["mv", "before.toml", "after.toml"]);
+        git(temp.path(), &["rm", "--quiet", "doomed.toml"]);
+
+        let mut command = formatter();
+
+        command.current_dir(temp.path());
+        match scope {
+            ListedScope::Staged => command.arg("--staged"),
+            _ => command.args(["--since", "HEAD"]),
+        };
+        command.assert().success();
+
+        assert_eq!(read(&temp.path().join("after.toml")), CLEAN);
+        assert!(!temp.path().join("before.toml").exists());
+        assert!(!temp.path().join("doomed.toml").exists());
+        assert_eq!(read(&bystander), DIRTY);
+    }
+}
+
+fn unusual_names() -> Vec<&'static str> {
+    let mut names = vec!["with space.toml", "caf\u{e9} \u{65e5}\u{672c}.toml"];
+
+    if cfg!(unix) {
+        names.push("new\nline.toml");
+    }
+    names
+}
+
+#[test]
+fn git_scopes_carry_spaces_non_ascii_and_newlines_in_names() {
+    for scope in [ListedScope::Staged, ListedScope::Since] {
+        let temp = tempdir().unwrap();
+
+        if !git_repo(temp.path()) {
+            return;
+        }
+
+        let bystander = write(&temp.path().join("bystander.toml"), DIRTY);
+
+        commit_all(temp.path(), "base");
+
+        let paths: Vec<PathBuf> = unusual_names()
+            .into_iter()
+            .map(|name| write(&temp.path().join("dir with space").join(name), DIRTY))
+            .collect();
+
+        let mut command = formatter();
+
+        command.current_dir(temp.path());
+        match scope {
+            ListedScope::Staged => {
+                git(temp.path(), &["add", "-A"]);
+                command.arg("--staged")
+            }
+            _ => command.args(["--since", "HEAD"]),
+        };
+        command.assert().success();
+
+        for path in &paths {
+            assert_eq!(read(path), CLEAN, "{path:?}");
+        }
+
+        assert_eq!(read(&bystander), DIRTY);
+    }
+}
+
+#[test]
+fn a_file_list_with_nul_separators_carries_unusual_names() {
+    let temp = tempdir().unwrap();
+
+    let paths: Vec<PathBuf> = unusual_names()
+        .into_iter()
+        .map(|name| write(&temp.path().join(name), DIRTY))
+        .collect();
+    let bystander = write(&temp.path().join("bystander.toml"), DIRTY);
+
+    let list = paths
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join("\0");
+
+    formatter()
+        .args(["--files-from", "-"])
+        .write_stdin(list)
+        .assert()
+        .success();
+
+    for path in &paths {
+        assert_eq!(read(path), CLEAN, "{path:?}");
+    }
+
+    assert_eq!(read(&bystander), DIRTY);
+}
+
+#[test]
+fn relative_file_list_entries_resolve_against_the_working_directory() {
+    let temp = tempdir().unwrap();
+
+    let one = write(&temp.path().join("sub/one.toml"), DIRTY);
+    let two = write(&temp.path().join("sub/deeper/two.toml"), DIRTY);
+    let spaced = write(&temp.path().join("sub/with space.toml"), DIRTY);
+    let unlisted = write(&temp.path().join("sub/unlisted.toml"), DIRTY);
+    let above = write(&temp.path().join("above.toml"), DIRTY);
+
+    formatter()
+        .current_dir(temp.path().join("sub"))
+        .args(["--files-from", "-"])
+        .write_stdin("one.toml\n./deeper/two.toml\nwith space.toml\n../above.toml\n")
+        .assert()
+        .success();
+
+    assert_eq!(read(&one), CLEAN);
+    assert_eq!(read(&two), CLEAN);
+    assert_eq!(read(&spaced), CLEAN);
+    assert_eq!(read(&above), CLEAN);
+    assert_eq!(read(&unlisted), DIRTY);
+}
+
+#[test]
+fn relative_file_list_entries_inside_a_repository_are_formatted_from_a_subdirectory() {
+    let temp = tempdir().unwrap();
+
+    if !git_repo(temp.path()) {
+        return;
+    }
+
+    let listed = write(&temp.path().join("pkg/listed.toml"), DIRTY);
+    let unlisted = write(&temp.path().join("pkg/unlisted.toml"), DIRTY);
+
+    let list = write(&temp.path().join("list.txt"), "listed.toml\n");
+
+    formatter()
+        .current_dir(temp.path().join("pkg"))
+        .arg("--files-from")
+        .arg(&list)
+        .assert()
+        .success();
+
+    assert_eq!(read(&listed), CLEAN);
+    assert_eq!(read(&unlisted), DIRTY);
 }
