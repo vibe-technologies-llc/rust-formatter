@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::detector::normalize_lexically;
+use crate::detector::{normalize_lexically, simplify_path};
 
 /// Cargo stamps every build directory it creates with this tag. It is the only
 /// signal that separates a build directory from a source directory that happens
@@ -177,7 +177,15 @@ fn cargo_home(env: EnvLookup<'_>) -> Option<PathBuf> {
     if let Some(home) = env("CARGO_HOME").filter(|home| !home.is_empty()) {
         return Some(PathBuf::from(home));
     }
-    home_dir(env).map(|home| home.join(".cargo"))
+    canonical_home_dir(env).map(|home| home.join(".cargo"))
+}
+
+pub(crate) fn canonical_home_dir(env: EnvLookup<'_>) -> Option<PathBuf> {
+    home_dir(env).map(canonical_or_raw)
+}
+
+pub(crate) fn canonical_or_raw(path: PathBuf) -> PathBuf {
+    path.canonicalize().map_or(path, simplify_path)
 }
 
 pub fn home_dir(env: EnvLookup<'_>) -> Option<PathBuf> {

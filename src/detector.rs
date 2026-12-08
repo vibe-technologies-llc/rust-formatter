@@ -221,30 +221,26 @@ pub(crate) struct Boundary {
 }
 
 impl Boundary {
-    /// For finding the manifest that owns a path: a repository boundary is the
-    /// outermost thing that can still be the same project.
     pub(crate) fn project() -> Self {
         Self {
-            home: cargo_config::home_dir(&cargo_config::process_env),
+            home: cargo_config::canonical_home_dir(&cargo_config::process_env),
             stop_at_git: true,
         }
     }
 
-    /// For resolving a workspace from a manifest already known to be real. A
-    /// git boundary is wrong here: a workspace member can be a submodule, and
-    /// its `.git` sits below the workspace root.
     pub(crate) fn workspace() -> Self {
         Self {
-            home: cargo_config::home_dir(&cargo_config::process_env),
+            home: cargo_config::canonical_home_dir(&cargo_config::process_env),
             stop_at_git: false,
         }
     }
 
-    /// `std::env::set_var` is unsafe and process-global in edition 2024, so a
-    /// test cannot fake `$HOME`; it has to be injected.
     #[cfg(test)]
     pub(crate) fn with_home(home: Option<PathBuf>, stop_at_git: bool) -> Self {
-        Self { home, stop_at_git }
+        Self {
+            home: home.map(cargo_config::canonical_or_raw),
+            stop_at_git,
+        }
     }
 }
 
@@ -1388,6 +1384,32 @@ mod tests {
         assert_eq!(
             find_cargo_manifest_within(&home, &bounded),
             Some(home.join("Cargo.toml"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_manifest_search_stops_below_a_symlinked_home() {
+        let temp = tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let real_home = root.join("var").join("home");
+        let scratch = real_home.join("scratch");
+        let linked_home = root.join("home");
+
+        fs::create_dir_all(&scratch).unwrap();
+        fs::write(
+            real_home.join("Cargo.toml"),
+            "[package]\nname = \"stray\"\n",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&real_home, &linked_home).unwrap();
+
+        let bounded = Boundary::with_home(Some(linked_home), false);
+
+        assert_eq!(find_cargo_manifest_within(&scratch, &bounded), None);
+        assert_eq!(
+            find_cargo_manifest_within(&real_home, &bounded),
+            Some(real_home.join("Cargo.toml"))
         );
     }
 

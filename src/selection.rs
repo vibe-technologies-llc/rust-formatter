@@ -431,7 +431,7 @@ struct Keyed {
     target: TargetKind,
 }
 
-pub(crate) fn collapse_targets(targets: Vec<TargetKind>, all: bool) -> Vec<TargetKind> {
+pub fn collapse_targets(targets: Vec<TargetKind>, all: bool) -> Vec<TargetKind> {
     let mut resolved: Vec<Keyed> = targets
         .into_iter()
         .map(|target| Keyed {
@@ -444,11 +444,25 @@ pub(crate) fn collapse_targets(targets: Vec<TargetKind>, all: bool) -> Vec<Targe
     resolved.sort_by(|left, right| (&left.key, &left.scope).cmp(&(&right.key, &right.scope)));
 
     let mut kept: Vec<Keyed> = Vec::with_capacity(resolved.len());
+    let mut by_key: std::collections::HashMap<PathBuf, Vec<usize>> =
+        std::collections::HashMap::with_capacity(resolved.len());
 
     for candidate in resolved {
-        if kept.iter().any(|seen| subsumes(seen, &candidate, all)) {
+        let covered = candidate.key.ancestors().any(|ancestor| {
+            by_key.get(ancestor).is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|&index| subsumes(&kept[index], &candidate, all))
+            })
+        });
+
+        if covered {
             continue;
         }
+        by_key
+            .entry(candidate.key.clone())
+            .or_default()
+            .push(kept.len());
         kept.push(candidate);
     }
 
@@ -760,5 +774,92 @@ mod tests {
             read_file_list(&list, &mut Vec::new()).unwrap(),
             Vec::<PathBuf>::new()
         );
+    }
+
+    fn quadratic_collapse(targets: Vec<TargetKind>, all: bool) -> Vec<TargetKind> {
+        let mut resolved: Vec<Keyed> = targets
+            .into_iter()
+            .map(|target| Keyed {
+                key: target_key(&target, all),
+                scope: named_scope(&target).map(Path::to_path_buf),
+                target,
+            })
+            .collect();
+
+        resolved.sort_by(|left, right| (&left.key, &left.scope).cmp(&(&right.key, &right.scope)));
+
+        let mut kept: Vec<Keyed> = Vec::with_capacity(resolved.len());
+
+        for candidate in resolved {
+            if kept.iter().any(|seen| subsumes(seen, &candidate, all)) {
+                continue;
+            }
+            kept.push(candidate);
+        }
+
+        kept.into_iter().map(|keyed| keyed.target).collect()
+    }
+
+    fn nested(segments: &[u8]) -> PathBuf {
+        segments.iter().fold(
+            PathBuf::from("/rf-collapse-nonexistent"),
+            |path, segment| path.join(format!("d{segment}")),
+        )
+    }
+
+    fn target_from(kind: u8, segments: &[u8], scope_depth: usize) -> TargetKind {
+        let dir = nested(segments);
+
+        match kind % 5 {
+            0 => TargetKind::SingleFile(dir.join("f.rs")),
+            1 => TargetKind::LooseDirectory {
+                root_dir: dir,
+                files: Vec::new(),
+                toml_files: Vec::new(),
+            },
+            2 => TargetKind::CargoProject {
+                manifest_path: dir.join("Cargo.toml"),
+                root_dir: dir.clone(),
+                workspace_root: dir,
+            },
+            3 => {
+                let inner = nested(&segments[..scope_depth.min(segments.len())]);
+
+                TargetKind::CargoProject {
+                    manifest_path: inner.join("Cargo.toml"),
+                    root_dir: dir,
+                    workspace_root: inner,
+                }
+            }
+            _ => TargetKind::FileList {
+                rust_files: vec![dir.join("f.rs")],
+                toml_files: Vec::new(),
+            },
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn collapsing_matches_the_quadratic_algorithm(
+            specs in proptest::collection::vec(
+                (
+                    proptest::prelude::any::<u8>(),
+                    proptest::collection::vec(0u8..3, 0..5),
+                    0usize..5,
+                ),
+                0..40,
+            ),
+            all in proptest::prelude::any::<bool>(),
+        ) {
+            let targets: Vec<TargetKind> = specs
+                .iter()
+                .map(|(kind, segments, scope_depth)| target_from(*kind, segments, *scope_depth))
+                .collect();
+
+            proptest::prop_assert_eq!(
+                collapse_targets(targets.clone(), all),
+                quadratic_collapse(targets, all)
+            );
+        }
     }
 }

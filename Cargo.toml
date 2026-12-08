@@ -73,6 +73,10 @@ harness = false
 name = "walk"
 harness = false
 
+[[bench]]
+name = "collapse"
+harness = false
+
 [profile.release]
 opt-level = 3
 codegen-units = 1

@@ -15,7 +15,8 @@ paths:
 # Selecting and walking files
 
 - `selection::resolve` builds a `Plan` of `TargetKind`s from paths, `--files-from` or a git scope;
-  `collapse_targets` drops targets another target already covers. `Selector` holds the
+  `collapse_targets` drops targets another target already covers, testing each candidate only
+  against kept targets keyed at its own ancestors (linear in the number of explicit paths). `Selector` holds the
   include/exclude overrides, gitignore and TOML skips; `Filter` is the part a plain file list is
   classified by (globs only).
 - A workspace is formatted member by member with rustfmt; loose files and non-cargo directories use
@@ -26,7 +27,9 @@ paths:
 - A build directory is recognised by evidence, never by the name `target`: cargo's `CACHEDIR.TAG`,
   a resolved `CARGO_TARGET_DIR` / `build.target-dir`, or `target/` beside a `Cargo.toml`.
 - The search for an owning `Cargo.toml` stops at the enclosing git repository and never reaches
-  `$HOME` (`detector::Boundary`, `MAX_ANCESTOR_DEPTH`).
+  `$HOME` (`detector::Boundary`, `MAX_ANCESTOR_DEPTH`). `Boundary` canonicalises `$HOME` once
+  (the raw value when that fails), because the walked ancestors are canonical; `with_home` is how a
+  test injects one, since `set_var` is unsafe in edition 2024.
 - `--files-from`, `--staged` and `--since` prune listed paths as the walk does, through
   `detector::ListScope`, which asks the walk's own `DirGate` of every directory between a base and
   the file, plus the walk's `--ignore-path` matchers (rooted at the working directory, overrides
