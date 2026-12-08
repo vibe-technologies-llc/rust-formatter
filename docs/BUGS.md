@@ -74,29 +74,6 @@ Wrong output, lost content, crashes and unsafe behaviour in code that ships. Fou
   - Done when: the reported input (`--sort-deps --sort-grouped --toml-inline-tables section
     --toml-max-width 60`) is idempotent.
 
-- [builder] **Comment text loses Unicode whitespace** (low)
-  - Where: `src/toml_fmt.rs:2454-2466` (`trim()` at `:2456`), `:1435-1443`.
-  - What goes wrong (reproduced): `#<NBSP>nbsp` becomes `# nbsp`, and a trailing U+3000 is dropped.
-  - Fix: trim only ASCII space and tab.
-  - Done when: a test with NBSP, U+2028 and U+3000 at comment edges keeps them.
-
-- [builder] **A blank line is kept after a final comment but not after a final value** (low)
-  - Where: `src/toml_fmt.rs:620-634`, `:1449-1452`.
-  - What goes wrong: `a = 1\n# end\n\n\n` keeps one trailing empty line, while `a = 1\n\n\n` keeps
-    none.
-  - Fix: drop trailing blank lines after the last comment outside a directive region.
-  - Done when: both inputs end in exactly one newline.
-
-- [builder] **The inline-table width probe still sums width per `char`** (low)
-  - Where: `src/toml_fmt.rs` `InlineWidth::write_str` (calls `toml_width::advance_char` per char).
-  - What goes wrong: `toml_width::advance` now measures runs with `UnicodeWidthStr::width`, so
-    `⚠️` (U+26A0 U+FE0F) is 2 columns there, but the probe that decides whether an inline table
-    fits (and so whether it is promoted to a section) still counts it as 1. Decisions around such
-    sequences are off by one and can disagree with the alignment and wrapping passes.
-  - Fix: buffer the text `InlineWidth` receives and measure it with `toml_width::advance`.
-  - Done when: an inline table whose width crosses the limit only by an emoji presentation sequence
-    is promoted (or kept) the same way the wrapping pass measures it.
-
 ## Runs, errors and panics
 
 - [builder] **Unverified files count as clean, and unreadable files in JSON check exit 1** (low)
