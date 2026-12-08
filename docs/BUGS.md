@@ -5,23 +5,6 @@ Wrong output, lost content, crashes and unsafe behaviour in code that ships. Fou
 
 ## Writing files
 
-- [architect] **Write mode formats passes 2 and 3 without the project's `rustfmt.toml`** (high)
-  - Where: `src/runner.rs:2961-2973` (`write_formatted_rust`), `src/runner.rs:4666-4704`
-    (`rustfmt_stdin`), `src/runner.rs:1770-1785` (`config_path` is `None` unless
-    `needs_config_file()`), `src/runner.rs:1993-1998` (`record_clean`). Compare `preview_rust` at
-    `src/runner.rs:1148-1161`, which falls back to `project`.
-  - What goes wrong: passes after the first go through rustfmt on stdin, and rustfmt then finds its
-    config from the cwd, not from the file. Reproduced: `proj/rustfmt.toml` with `max_width = 40`,
-    run `rust-formatter --rust-only /path/proj` from another directory. The long `fn` is wrapped by
-    pass 1 and collapsed back to one line by pass 3. The run reports success, a fresh `--check`
-    fails, and the cache records the wrong bytes as clean. An `edition` set only in `rustfmt.toml`
-    turns into a 2015-edition parse error attributed to `<stdin>`.
-  - Fix: pass `batch.project_config` as `config_path` when nothing was materialised, as the
-    preview does. A failure in pass 2 should not throw away a good pass-1 result.
-  - Done when: an integration test with a nested `rustfmt.toml` that changes layout (with a cwd
-    that has a different config, or none) runs write, then `--check`, then `--emit stdout`, and all
-    three agree. This also covers the missing test reported in TESTING.md.
-
 - [architect] **`--staged`, `--since` and `--files-from` format vendored, build-output and hidden
   files that the walk prunes** (high)
   - Where: `src/selection.rs:334-352` (listed paths only go through `filter.classify`),
