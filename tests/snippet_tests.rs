@@ -298,3 +298,25 @@ pub fn reformatted() {}
     assert_eq!(regions.len(), 1, "{regions:?}");
     assert!(regions[0].contains("[1,   2,   3]"), "{}", regions[0]);
 }
+
+#[test]
+fn skip_scanner_follows_else_branches() {
+    let src = r"
+fn f() {
+    #[rustfmt::skip]
+    if a {
+        one(  );
+    } else if b {
+        two(  );
+    } else {
+        three(  );
+    }
+    after(  );
+}
+";
+    let regions = skip_regions(src);
+
+    assert_eq!(regions.len(), 1, "{regions:?}");
+    assert!(regions[0].contains("three(  );"), "{}", regions[0]);
+    assert!(!regions[0].contains("after"), "{}", regions[0]);
+}

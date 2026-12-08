@@ -408,6 +408,25 @@ fn skip_ws_comments_and_attrs(bytes: &[u8], mut i: usize) -> usize {
     }
 }
 
+fn else_follows(bytes: &[u8], from: usize) -> bool {
+    let mut i = from;
+
+    loop {
+        i = skip_ws(bytes, i);
+        if i + 1 < bytes.len() && bytes[i] == b'/' && matches!(bytes[i + 1], b'/' | b'*') {
+            i = skip_comment(bytes, i);
+            continue;
+        }
+        break;
+    }
+
+    let rest = &bytes[i.min(bytes.len())..];
+    rest.starts_with(b"else")
+        && !rest
+            .get(4)
+            .is_some_and(|&byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
 fn item_end(bytes: &[u8], start: usize) -> Option<usize> {
     if start >= bytes.len() {
         return None;
@@ -440,6 +459,10 @@ fn item_end(bytes: &[u8], start: usize) -> Option<usize> {
             b'}' => {
                 curly = curly.saturating_sub(1);
                 if seen_curly && round == 0 && square == 0 && curly == 0 {
+                    if else_follows(bytes, i + 1) {
+                        i += 1;
+                        continue;
+                    }
                     return Some(i + 1);
                 }
             }

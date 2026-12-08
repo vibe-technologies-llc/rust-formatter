@@ -224,6 +224,14 @@ impl<'ast> Visit<'ast> for Planner<'_> {
         self.plan(block);
         visit::visit_block(self, block);
     }
+
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        if contains_skip(stmt) {
+            self.protect(stmt.span());
+        } else {
+            visit::visit_stmt(self, stmt);
+        }
+    }
 }
 
 impl<'ast> Planner<'_> {
@@ -542,6 +550,22 @@ mod tests {
         assert_untouched("#[rustfmt_skip]\nfn f() {\n    let x = 1;\n    go(x);\n}\n");
         assert_untouched(
             "impl A {\n    #[rustfmt::skip]\n    fn f() {\n        let x = 1;\n        go(x);\n    }\n}\n",
+        );
+    }
+
+    #[test]
+    fn calls_chains_and_assignments_with_skip_are_not_entered() {
+        assert_untouched(
+            "fn f() {\n    #[rustfmt::skip]\n    xs.iter().for_each(|x| {\n        let a = 1;\n        go(a);\n    });\n}\n",
+        );
+        assert_untouched(
+            "fn f() {\n    #[rustfmt::skip]\n    run(|| {\n        let a = 1;\n        go(a);\n    });\n}\n",
+        );
+        assert_untouched(
+            "fn f() {\n    #[rustfmt::skip]\n    slot = {\n        let a = 1;\n        go(a);\n        a\n    };\n}\n",
+        );
+        assert_untouched(
+            "fn f() {\n    #[rustfmt::skip]\n    return {\n        let a = 1;\n        go(a);\n        a\n    };\n}\n",
         );
     }
 

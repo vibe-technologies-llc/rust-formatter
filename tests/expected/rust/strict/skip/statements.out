@@ -1,0 +1,109 @@
+// Skip on a statement or expression keeps everything inside it, including
+// bodies the paragraph pass would otherwise split. The last function still
+// formats.
+pub fn call_statement(items: &[u32]) {
+    let total = items.len();
+    #[rustfmt::skip]
+    report(total, |value| {
+        let doubled = value*2;
+        println!("{doubled}");
+        doubled
+    });
+    println!("{total}");
+}
+
+pub fn method_chain(xs: &[u32]) {
+    let first = xs.first();
+    #[rustfmt::skip]
+    xs.iter().for_each(|x| {
+        let a = *x;
+        go(a);
+    });
+    println!("{first:?}");
+}
+
+pub fn match_statement(value: Option<u32>) {
+    let seen = value.is_some();
+    #[rustfmt::skip]
+    match value {
+        Some(n) => {
+            let doubled = n*2;
+            go(doubled);
+        }
+        None => {
+            let zero = 0;
+            go(zero);
+        }
+    }
+    println!("{seen}");
+}
+
+pub fn if_else_statement(flag: bool) {
+    let inverse = !flag;
+    #[rustfmt::skip]
+    if flag {
+        let yes = 1;
+        go(yes);
+    } else {
+        let no = 0;
+        go(no);
+    }
+    println!("{inverse}");
+}
+
+pub fn loop_statement(limit: u32) {
+    let start = 0;
+    #[rustfmt::skip]
+    for index in start..limit {
+        let squared = index*index;
+        go(squared);
+    }
+    println!("{limit}");
+}
+
+pub fn while_statement(mut count: u32) {
+    let step = 1;
+    #[rustfmt::skip]
+    while count > 0 {
+        let next = count-step;
+        go(next);
+        count = next;
+    }
+    println!("{step}");
+}
+
+pub fn macro_statement() {
+    let name = "x";
+    #[rustfmt::skip]
+    run! {
+        let value = 1;
+        go(value);
+    }
+    println!("{name}");
+}
+
+pub fn macro_call_statement() {
+    let name = "x";
+    #[rustfmt::skip]
+    run!(
+        let value = 1;
+        go(value);
+    );
+    println!("{name}");
+}
+
+pub fn let_statement() {
+    let seed = 3;
+    #[rustfmt::skip]
+    let value = {
+        let doubled = seed*2;
+        go(doubled);
+        doubled
+    };
+    println!("{value}");
+}
+
+pub fn reformatted() {
+    let x = 1;
+    let _ = x;
+}
