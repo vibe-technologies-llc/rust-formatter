@@ -79,13 +79,25 @@ fn a_flag_combination_validate_refuses_exits_two() {
 
 #[test]
 fn a_clap_conflict_exits_two() {
-    for args in [
-        ["--rust-only", "--toml-only"].as_slice(),
-        ["--list-files", "--list-different"].as_slice(),
-        ["--staged", "--stdin"].as_slice(),
-        ["--emit", "stdout", "--check"].as_slice(),
+    for (args, fragment) in [
+        (
+            ["--rust-only", "--toml-only"].as_slice(),
+            "the argument '--rust-only' cannot be used with '--toml-only'",
+        ),
+        (
+            ["--list-files", "--list-different"].as_slice(),
+            "the argument '--list-files' cannot be used with '--list-different'",
+        ),
+        (
+            ["--staged", "--stdin"].as_slice(),
+            "the argument '--staged' cannot be used with '--stdin'",
+        ),
+        (
+            ["--emit", "stdout", "--check"].as_slice(),
+            "the argument '--emit <WHAT>' cannot be used with '--check'",
+        ),
     ] {
-        formatter().args(args).assert().failure().code(2);
+        rejected(args, fragment);
     }
 }
 

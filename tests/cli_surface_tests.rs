@@ -1027,8 +1027,6 @@ fn a_relative_cache_dir_is_taken_from_the_working_directory() {
     assert!(temp.path().join(".rfc").is_dir());
 }
 
-/// A write run leaves a fixed point behind, and remembering it is what makes
-/// the `--check` a pre-commit hook runs straight afterwards cheap.
 #[test]
 fn a_write_run_remembers_what_it_wrote() {
     let temp = tempdir().unwrap();
@@ -1045,6 +1043,11 @@ fn a_write_run_remembers_what_it_wrote() {
         .success();
 
     assert_eq!(fs::read_to_string(&file).unwrap(), "a = 1\n");
+    assert!(
+        fs::read_dir(&store).is_ok_and(|mut entries| entries.next().is_some()),
+        "the write run left nothing in {}",
+        store.display()
+    );
 
     formatter()
         .env("RUST_FORMATTER_CACHE_DIR", &store)
@@ -1052,8 +1055,6 @@ fn a_write_run_remembers_what_it_wrote() {
         .arg(&file)
         .assert()
         .success();
-
-    assert!(store.exists());
 }
 
 /// A cache is never a source of errors: a file this crate did not write, or

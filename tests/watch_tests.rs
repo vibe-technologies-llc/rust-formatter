@@ -19,7 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use tempfile::tempdir;
+use tempfile::{TempDir, tempdir};
 
 /// Long enough that a loaded machine is not mistaken for a broken watcher.
 const DEADLINE: Duration = Duration::from_secs(30);
@@ -44,32 +44,51 @@ macro_rules! needs_watcher {
     };
 }
 
-/// Reaps the watcher even when an assertion panics: a leaked `--watch` never
-/// exits on its own.
-struct Watcher(process::Child);
+struct Watcher {
+    child: process::Child,
+    log: PathBuf,
+    _logs: TempDir,
+}
 
-impl Drop for Watcher {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+impl Watcher {
+    fn stderr(&self) -> String {
+        fs::read_to_string(&self.log).unwrap_or_default()
+    }
+
+    fn reports(&self, fragment: &str, times: usize) -> bool {
+        self.stderr().matches(fragment).count() >= times
     }
 }
 
-fn spawn(dir: &Path, cache: &Path) -> Watcher {
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn spawn(dir: &Path, cache: &Path, extra: &[&str]) -> Watcher {
+    let logs = tempdir().unwrap();
+    let log = logs.path().join("stderr.log");
+
     let child = isolation::binary("rust-formatter")
-        .args(["--watch", "--toml-only", "-q"])
+        .args(["--watch", "--toml-only"])
+        .args(extra)
         .arg(dir)
         .env("RUST_FORMATTER_CACHE_DIR", cache)
         .stdin(process::Stdio::null())
         .stdout(process::Stdio::null())
-        .stderr(process::Stdio::null())
+        .stderr(fs::File::create(&log).unwrap())
         .spawn()
         .expect("spawn the watcher");
-    Watcher(child)
+
+    Watcher {
+        child,
+        log,
+        _logs: logs,
+    }
 }
 
-/// Polls for a state rather than sleeping for a duration, which is what keeps
-/// this from being flaky.
 fn becomes(path: &PathBuf, expected: &str) -> bool {
     let deadline = Instant::now() + DEADLINE;
 
@@ -82,8 +101,18 @@ fn becomes(path: &PathBuf, expected: &str) -> bool {
     false
 }
 
-/// TOML only, so no rustfmt is needed and the suite still passes with no
-/// toolchain installed.
+fn eventually(mut condition: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + DEADLINE;
+
+    while Instant::now() < deadline {
+        if condition() {
+            return true;
+        }
+        thread::sleep(POLL);
+    }
+    false
+}
+
 #[test]
 fn a_save_is_reformatted() {
     needs_watcher!();
@@ -95,27 +124,25 @@ fn a_save_is_reformatted() {
 
     fs::write(&existing, "a={b=\"c\"}\n").unwrap();
 
-    let _watcher = spawn(dir.path(), cache.path());
+    let watcher = spawn(dir.path(), cache.path(), &["-q"]);
 
-    // The first pass formats what was already there.
     assert!(
         becomes(&existing, "a.b = \"c\"\n"),
-        "the first pass did not format an existing file"
+        "the first pass did not format an existing file:\n{}",
+        watcher.stderr()
     );
 
-    // Then a save the watcher had to notice for itself.
     let saved = dir.path().join("after.toml");
 
     fs::write(&saved, "d={e=\"f\"}\n").unwrap();
 
     assert!(
         becomes(&saved, "d.e = \"f\"\n"),
-        "a file written while watching was not formatted"
+        "a file written while watching was not formatted:\n{}",
+        watcher.stderr()
     );
 }
 
-/// A file the run excludes must not be rewritten, however much it changes --
-/// the watcher re-runs the same run, so the same selection applies.
 #[test]
 fn an_excluded_save_is_left_alone() {
     needs_watcher!();
@@ -124,38 +151,44 @@ fn an_excluded_save_is_left_alone() {
     let cache = tempdir().unwrap();
 
     let watched = dir.path().join("watched.toml");
-
-    fs::write(&watched, "a={b=\"c\"}\n").unwrap();
-
     let generated = dir.path().join("gen/x.toml");
 
+    fs::write(&watched, "a={b=\"c\"}\n").unwrap();
     fs::create_dir_all(generated.parent().unwrap()).unwrap();
 
-    let child = isolation::binary("rust-formatter")
-        .args(["--watch", "--toml-only", "-q", "--exclude", "gen/**"])
-        .arg(dir.path())
-        .env("RUST_FORMATTER_CACHE_DIR", cache.path())
-        .stdin(process::Stdio::null())
-        .stdout(process::Stdio::null())
-        .stderr(process::Stdio::null())
-        .spawn()
-        .expect("spawn the watcher");
-    let _watcher = Watcher(child);
+    let running = spawn(dir.path(), cache.path(), &["--exclude", "gen/**"]);
 
-    assert!(becomes(&watched, "a.b = \"c\"\n"), "the first pass ran");
+    assert!(
+        eventually(|| running.reports("Formatted ", 1)),
+        "the first pass did not finish:\n{}",
+        running.stderr()
+    );
 
     let untouched = "g={h=\"i\"}\n";
 
     fs::write(&generated, untouched).unwrap();
-    // Give the watcher every chance to get it wrong: one more save it *does*
-    // care about has to be handled before the excluded one is judged.
     fs::write(&watched, "j={k=\"l\"}\n").unwrap();
 
-    assert!(becomes(&watched, "j.k = \"l\"\n"), "the later save ran");
+    assert!(
+        eventually(|| running.reports("Formatted ", 2)),
+        "the later save was not formatted:\n{}",
+        running.stderr()
+    );
+    assert_eq!(
+        fs::read_to_string(&watched).unwrap(),
+        "j.k = \"l\"\n",
+        "the later save ran"
+    );
     assert_eq!(
         fs::read_to_string(&generated).unwrap(),
         untouched,
-        "an excluded file must not be rewritten"
+        "an excluded file must not be rewritten:\n{}",
+        running.stderr()
+    );
+    assert!(
+        !running.stderr().contains("gen/x.toml"),
+        "an excluded file must not be reported:\n{}",
+        running.stderr()
     );
 }
 

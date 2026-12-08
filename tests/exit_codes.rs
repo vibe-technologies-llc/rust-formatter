@@ -195,11 +195,11 @@ fn verbose_precedes_the_summary() {
 
 #[test]
 fn process_exit_code_matches_what_run_returns() {
-    for (body, check) in [
-        ("foo.path = \"x\"\n", false),
-        ("foo.path = \"x\"\n", true),
-        ("foo={path=\"x\"}\n", true),
-        ("not = = toml\n", true),
+    for (body, check, expected) in [
+        ("foo.path = \"x\"\n", false, 0),
+        ("foo.path = \"x\"\n", true, 0),
+        ("foo={path=\"x\"}\n", true, 1),
+        ("not = = toml\n", true, 2),
     ] {
         let temp = toml_dir(&[("a.toml", body)]);
         let options = FormatterOptions {
@@ -208,16 +208,14 @@ fn process_exit_code_matches_what_run_returns() {
         };
 
         let result = run_format(detect_target(&options.targets[0]).unwrap(), &options).unwrap();
-        let expected = result.process_exit_code();
+        let (code, _) = run_capture(&options);
 
-        let temp = toml_dir(&[("a.toml", body)]);
-        let (code, _) = run_capture(&FormatterOptions {
-            check,
-            ..options.clone()
-        });
-        let _ = temp;
-
-        assert_eq!(code, expected, "body={body:?} check={check}");
+        assert_eq!(
+            result.process_exit_code(),
+            expected,
+            "process_exit_code, body={body:?} check={check}"
+        );
+        assert_eq!(code, expected, "run, body={body:?} check={check}");
     }
 }
 

@@ -1142,7 +1142,12 @@ fn test_check_fails_on_unreadable_subdirectory() {
     fs::write(blocked.join("dirty.rs"), "fn dirty(){}\n").unwrap();
     fs::set_permissions(&blocked, fs::Permissions::from_mode(0o000)).unwrap();
 
-    let _guard = Restore(blocked);
+    let _guard = Restore(blocked.clone());
+
+    if fs::read_dir(&blocked).is_ok() {
+        toolchain::skip("directory permissions are not enforced for this user");
+        return;
+    }
 
     let mut cmd = formatter();
 
@@ -1150,7 +1155,9 @@ fn test_check_fails_on_unreadable_subdirectory() {
         .arg(temp.path())
         .assert()
         .failure()
-        .code(2);
+        .code(2)
+        .stderr(predicates::str::contains("blocked"))
+        .stderr(predicates::str::contains("Permission denied"));
 }
 
 fn make_workspace_fixture(root: &Path) {
@@ -1350,14 +1357,14 @@ fn test_fail_fast_stops_after_first_bad_toml() {
     );
 }
 
-/// It used to buy the early exit by running the whole TOML half serially. It
-/// is an abort flag now, so a parallel run still stops early -- and a run that
-/// stops early is still parallel.
 #[test]
 fn test_fail_fast_does_not_cost_parallelism() {
+    const WORKERS: usize = 8;
+    const FILES: usize = 400;
+
     let temp = tempdir().unwrap();
 
-    for index in 0..400 {
+    for index in 0..FILES {
         fs::write(temp.path().join(format!("{index:03}.toml")), "key =\n").unwrap();
     }
 
@@ -1370,22 +1377,28 @@ fn test_fail_fast_does_not_cost_parallelism() {
             .count()
     };
 
-    assert_eq!(count(&["-j", "8"]), 400);
+    assert_eq!(count(&["-j", "8"]), FILES);
 
     let stopped = count(&["--fail-fast", "-j", "8"]);
 
-    assert!(stopped < 400, "fail-fast reported {stopped} of 400");
+    assert!(
+        (1..=WORKERS).contains(&stopped),
+        "a worker that fails stops before taking another job, so at most {WORKERS} of {FILES} \
+         are reported, got {stopped}"
+    );
 }
 
-/// `--fail-fast` read only in the TOML half was half a flag: a workspace whose
-/// first file failed to parse still spawned rustfmt over every other one.
 #[test]
 fn test_fail_fast_reaches_the_rust_half() {
+    const WORKERS: usize = 2;
+    const FILES: usize = 40;
+    const CHUNK: usize = FILES / (WORKERS * 4);
+
     needs_nightly!();
 
     let temp = tempdir().unwrap();
 
-    for index in 0..400 {
+    for index in 0..FILES {
         fs::write(temp.path().join(format!("{index:03}.rs")), "fn broken( {\n").unwrap();
     }
 
@@ -1394,14 +1407,20 @@ fn test_fail_fast_reaches_the_rust_half() {
 
         assert_eq!(out.status.code(), Some(2));
         String::from_utf8_lossy(&out.stderr)
-            .matches("unclosed delimiter")
+            .matches("this file contains an unclosed delimiter")
             .count()
     };
 
-    let all = count(&["-j", "8"]);
-    let stopped = count(&["--fail-fast", "-j", "8"]);
+    assert_eq!(count(&["-j", "2"]), FILES);
 
-    assert!(stopped < all, "fail-fast reported {stopped} of {all}");
+    let stopped = count(&["--fail-fast", "-j", "2"]);
+
+    assert!(
+        (1..=WORKERS * CHUNK).contains(&stopped),
+        "a worker that fails stops before taking another chunk, so at most {} of {FILES} \
+         are reported, got {stopped}",
+        WORKERS * CHUNK
+    );
 }
 
 #[test]
@@ -1741,7 +1760,12 @@ fn test_unreadable_toml_is_reported_without_stopping_the_run() {
     fs::write(&dirty, "b=2\n").unwrap();
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
 
-    let _guard = Restore(locked);
+    let _guard = Restore(locked.clone());
+
+    if fs::read(&locked).is_ok() {
+        toolchain::skip("file permissions are not enforced for this user");
+        return;
+    }
 
     formatter()
         .arg("--check")

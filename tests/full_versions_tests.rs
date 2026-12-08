@@ -975,6 +975,7 @@ fn full_versions_refuses_a_cleartext_override_to_a_remote_host() {
     let stderr = String::from_utf8(output.stderr).unwrap();
 
     assert!(stderr.contains("registry lookup failed for"), "{stderr}");
+    assert!(stderr.contains("configured for https only"), "{stderr}");
     assert_eq!(
         fs::read_to_string(temp.path().join("Cargo.toml")).unwrap(),
         before
@@ -997,8 +998,6 @@ fn a_replaced_crates_io_source_refuses_to_pin() {
     )
     .unwrap();
 
-    let before = fs::read_to_string(temp.path().join("Cargo.toml")).unwrap();
-
     let output = formatter()
         .env(
             "RUST_FORMATTER_REGISTRY_CACHE_DIR",
@@ -1019,10 +1018,9 @@ fn a_replaced_crates_io_source_refuses_to_pin() {
 
     let text = fs::read_to_string(temp.path().join("Cargo.toml")).unwrap();
 
-    assert!(text.contains("serde = \"1\""), "{text}");
-    assert!(text.contains("clap = \"^4.6\""), "{text}");
-
-    let _ = before;
+    assert!(text.contains("serde = \"1\"\n"), "{text}");
+    assert!(text.contains("clap = \"^4.6\"\n"), "{text}");
+    assert!(text.contains("ignore = \"0.4.33\"\n"), "{text}");
 }
 
 #[test]
@@ -1317,13 +1315,20 @@ fn full_versions_cannot_be_combined_with_rust_only() {
 
 #[test]
 fn the_upgrade_flags_require_their_parents() {
-    for args in [
-        vec!["--upgrade"],
-        vec!["--upgrade-incompatible"],
-        vec!["--allow-yanked"],
-        vec!["--ignore-rust-version"],
+    for (args, missing) in [
+        (vec!["--upgrade"], "--full-versions"),
+        (vec!["--upgrade-incompatible"], "--upgrade"),
+        (vec!["--allow-yanked"], "--full-versions"),
+        (vec!["--ignore-rust-version"], "--full-versions"),
     ] {
-        formatter().args(&args).assert().failure();
+        formatter()
+            .args(&args)
+            .assert()
+            .code(2)
+            .stderr(predicates::str::contains(
+                "the following required arguments were not provided",
+            ))
+            .stderr(predicates::str::contains(format!("\n  {missing}\n")));
     }
 }
 
