@@ -226,19 +226,18 @@ impl Level {
     };
 }
 
-/// Where a value starts and how deeply it nests, so a container can decide its
-/// own layout before its children are touched.
+#[derive(Clone, Copy)]
+enum Dotted {
+    Forbidden,
+    Allowed { carried: usize },
+}
+
 #[derive(Clone, Copy)]
 struct Ctx {
     indent: usize,
-    /// Column the value begins at, key and `" = "` included.
     column: usize,
-    /// Columns still owed on the value's line after it ends: the comma that
-    /// separates it from the next entry, and any comment sharing the line.
     reserved: usize,
-    dotted_ok: bool,
-    /// Set inside a container already committed to one line, where no child may
-    /// break however wide it is.
+    dotted: Dotted,
     force_inline: bool,
 }
 
@@ -421,8 +420,9 @@ impl<'a> Formatter<'a> {
                     }
 
                     let column = self.key_end(key_start, &key) + 3;
-                    let reserved =
-                        self.comment_width(&raw_to_str(value.decor().suffix(), self.source));
+                    let suffix = raw_to_str(value.decor().suffix(), self.source);
+                    let reserved = self.comment_width(&suffix);
+                    let carried = usize::from(has_same_line_comment(&suffix));
 
                     self.value(
                         value,
@@ -430,7 +430,7 @@ impl<'a> Formatter<'a> {
                             indent: level.body,
                             column,
                             reserved,
-                            dotted_ok: true,
+                            dotted: Dotted::Allowed { carried },
                             force_inline: false,
                         },
                     );
@@ -643,13 +643,23 @@ impl<'a> Formatter<'a> {
 
     fn inline_table(&self, table: &mut InlineTable, ctx: Ctx) {
         let keys = table.iter().count();
-        let dotted = keys == 1 && ctx.dotted_ok && !self.collapse_drops_comment(table);
 
-        if dotted {
+        if let Dotted::Allowed { carried } = ctx.dotted
+            && self.collapse_carry(table, carried).is_some()
+        {
+            let below = self.below_last_value(table);
+            let child = Ctx {
+                reserved: ctx.reserved.max(self.comment_width(&below)),
+                dotted: Dotted::Allowed {
+                    carried: carried + usize::from(has_same_line_comment(&below)),
+                },
+                ..ctx
+            };
+
             for (key, value) in table.iter_mut() {
                 let column = self.key_end(ctx.column + 1, &key);
 
-                self.value(value, Ctx { column, ..ctx });
+                self.value(value, Ctx { column, ..child });
             }
             self.collapse_to_dotted(table);
             return;
@@ -660,7 +670,7 @@ impl<'a> Formatter<'a> {
                 indent: ctx.indent,
                 column: 0,
                 reserved: 0,
-                dotted_ok: false,
+                dotted: Dotted::Forbidden,
                 force_inline: true,
             };
 
@@ -697,7 +707,7 @@ impl<'a> Formatter<'a> {
                     indent: level,
                     column,
                     reserved,
-                    dotted_ok: false,
+                    dotted: Dotted::Forbidden,
                     force_inline: false,
                 },
             );
@@ -705,10 +715,6 @@ impl<'a> Formatter<'a> {
         self.expand_over_lines(table, ctx.indent, comma, &decors, &rest);
     }
 
-    /// `dep = { version = "1" }` becomes `dep = "1"`, which is the spelling
-    /// cargo itself writes for a plain registry dependency. This is the one
-    /// rewrite that changes the TOML value tree rather than its layout, which is
-    /// why it takes a flag of its own.
     fn apply_cargo_conventions(&self, value: &mut Value) {
         if !self.style.cargo_conventions {
             return;
@@ -718,7 +724,12 @@ impl<'a> Formatter<'a> {
             return;
         };
 
-        if self.collapse_drops_comment(table) {
+        let carried = usize::from(has_same_line_comment(&raw_to_str(
+            table.decor().suffix(),
+            self.source,
+        )));
+
+        if self.collapse_carry(table, carried).is_none() {
             return;
         }
 
@@ -734,8 +745,8 @@ impl<'a> Formatter<'a> {
             return;
         }
 
-        let suffix = merged_comment_suffix(
-            &raw_to_str(inner.decor().suffix(), self.source),
+        let suffix = carried_comment_suffix(
+            &self.below_last_value(table),
             &raw_to_str(table.decor().suffix(), self.source),
         );
         let mut replacement = (*inner).clone();
@@ -874,7 +885,7 @@ impl<'a> Formatter<'a> {
                 indent: 0,
                 column,
                 reserved,
-                dotted_ok: false,
+                dotted: Dotted::Forbidden,
                 force_inline: false,
             },
         )
@@ -944,14 +955,6 @@ impl<'a> Formatter<'a> {
         }
     }
 
-    /// Everything rendered after the sole value and before the closing brace.
-    ///
-    /// Two pieces, because `toml_edit` splits them: a comment written before the
-    /// separating comma lands on the value's suffix and one written after it
-    /// lands on the table's trailing decor. [`Self::collapse_drops_comment`]
-    /// decides whether a collapse is safe by reading this, and
-    /// [`Self::collapse_to_dotted`] carries the comment it found; reading it in
-    /// one place is what keeps the two from disagreeing and dropping one.
     fn below_last_value(&self, table: &InlineTable) -> String {
         let Some((_, value)) = table.get_values().into_iter().next() else {
             return String::new();
@@ -962,19 +965,12 @@ impl<'a> Formatter<'a> {
         below
     }
 
-    /// Collapsing to a dotted key keeps only the comment that shares the value's line,
-    /// so anything below it, or above the key, has to hold the table open.
     fn collapse_drops_comment(&self, table: &InlineTable) -> bool {
         let source = self.source;
         let Some((key, value)) = table.get_values().into_iter().next() else {
             return false;
         };
 
-        // The value's *prefix* is above it and has nowhere to go. Its suffix is
-        // not checked here: that is the first half of `below_last_value`, and a
-        // comment there is carried rather than blocking. Blocking on it instead
-        // costs a fixed point, because the layout pass moves such a comment past
-        // the separating comma and the next pass then reads it as carryable.
         if key_has_comment(&key, source) || raw_to_str(value.decor().prefix(), source).contains('#')
         {
             return true;
@@ -983,6 +979,24 @@ impl<'a> Formatter<'a> {
         let below = self.below_last_value(table);
         let start = below.find(['\n', '\r']).unwrap_or(below.len());
         below[start..].contains('#')
+    }
+
+    fn collapse_carry(&self, table: &InlineTable, outer: usize) -> Option<usize> {
+        if table.iter().count() != 1 || self.collapse_drops_comment(table) {
+            return None;
+        }
+
+        let own = usize::from(has_same_line_comment(&self.below_last_value(table)));
+        let nested = match table.get_values().first() {
+            Some((_, Value::InlineTable(child))) => {
+                self.collapse_carry(child, outer + own).unwrap_or(0)
+            }
+            _ => 0,
+        };
+
+        let inner = nested + own;
+
+        (inner + outer <= 1).then_some(inner)
     }
 
     fn collapse_empty(table: &mut InlineTable) {
@@ -1010,13 +1024,11 @@ impl<'a> Formatter<'a> {
         }
     }
 
-    /// `foo = { workspace = true }` becomes `foo.workspace = true`, keeping any
-    /// trailing comment that sat on either the inner value or the table itself.
     fn collapse_to_dotted(&self, table: &mut InlineTable) {
-        let suffix = {
-            let outer = raw_to_str(table.decor().suffix(), self.source);
-            merged_comment_suffix(&self.below_last_value(table), &outer)
-        };
+        let suffix = carried_comment_suffix(
+            &self.below_last_value(table),
+            &raw_to_str(table.decor().suffix(), self.source),
+        );
 
         table.set_dotted(true);
         table.set_trailing_comma(false);
@@ -1159,7 +1171,7 @@ impl<'a> Formatter<'a> {
                         indent: level,
                         column,
                         reserved,
-                        dotted_ok: false,
+                        dotted: Dotted::Forbidden,
                         force_inline: false,
                     },
                 );
@@ -1170,7 +1182,7 @@ impl<'a> Formatter<'a> {
                 indent: ctx.indent,
                 column: 0,
                 reserved: 0,
-                dotted_ok: false,
+                dotted: Dotted::Forbidden,
                 force_inline: true,
             };
 
@@ -2478,22 +2490,20 @@ fn same_line_comment_suffix(text: &str) -> String {
     out
 }
 
-fn merged_comment_suffix(inner: &str, outer: &str) -> String {
-    let from_inner = same_line_comment_suffix(inner);
-    let from_outer = same_line_comment_suffix(outer);
+fn has_same_line_comment(text: &str) -> bool {
+    text.split(['\n', '\r'])
+        .next()
+        .is_some_and(|line| line.contains('#'))
+}
 
-    if from_inner.is_empty() {
-        return from_outer;
+fn carried_comment_suffix(inner: &str, outer: &str) -> String {
+    let carried = same_line_comment_suffix(inner);
+
+    if carried.is_empty() {
+        same_line_comment_suffix(outer)
+    } else {
+        carried
     }
-    if from_outer.is_empty() {
-        return from_inner;
-    }
-
-    let mut out = from_inner;
-
-    out.push('\n');
-    out.push_str(from_outer.trim_start());
-    out
 }
 
 fn normalize_newlines(text: &str) -> Cow<'_, str> {
@@ -2622,16 +2632,92 @@ mod tests {
     }
 
     #[test]
-    fn collapse_keeps_both_an_inner_comment_and_one_on_the_brace() {
-        assert_eq!(
-            fmt("m = { a = 1 # inner\n}# outer\n"),
-            "m.a = 1 # inner\n# outer\n"
+    fn collapse_carries_the_one_comment_that_shares_the_value_line() {
+        let style = TomlStyle::default();
+
+        assert_formats_to("m = { a = 1 }# keep\n", &style, "m.a = 1 # keep\n");
+        assert_formats_to("m = { a = 1 # in\n}\n", &style, "m.a = 1 # in\n");
+        assert_formats_to("m = { a = 1, # in\n}\n", &style, "m.a = 1 # in\n");
+        assert_formats_to("x = { a = { b = 1 # in\n } }\n", &style, "x.a.b = 1 # in\n");
+        assert_formats_to(
+            "x = { a = { b = 1 } # out\n}\n",
+            &style,
+            "x.a.b = 1 # out\n",
         );
-        assert_eq!(fmt("m = { a = 1 # inner\n}#\n"), "m.a = 1 # inner\n#\n");
-        assert_eq!(fmt("m = { a = 1 }# keep\n"), "m.a = 1 # keep\n");
-        assert_eq!(
-            fmt("m = { a = 1 # inner\n}# outer\n"),
-            fmt("m.a = 1 # inner\n# outer\n")
+    }
+
+    #[test]
+    fn collapse_holds_braces_open_rather_than_drop_a_second_comment() {
+        let style = TomlStyle::default();
+
+        assert_formats_to(
+            "m = { a = 1 # inner\n}# outer\n",
+            &style,
+            "m = {\n    a = 1 # inner\n} # outer\n",
+        );
+        assert_formats_to(
+            "m = { a = 1 # inner\n}#\n",
+            &style,
+            "m = {\n    a = 1 # inner\n} #\n",
+        );
+        assert_formats_to(
+            "x = { a = { b = 1 # in\n } # out\n}\n",
+            &style,
+            "x.a = {\n    b = 1 # in\n} # out\n",
+        );
+        assert_formats_to(
+            "x = { a = { b = 1 # in\n } # out\n} # top\n",
+            &style,
+            "x = {\n    a = {\n        b = 1 # in\n    } # out\n} # top\n",
+        );
+        assert_formats_to(
+            "x = { a = { b = { c = 1 # in\n } # mid\n } # out\n}\n",
+            &style,
+            "x.a = {\n    b = {\n        c = 1 # in\n    } # mid\n} # out\n",
+        );
+        assert_formats_to(
+            "x = { a = { b = 1, # in\n }, # out\n}\n",
+            &style,
+            "x.a = {\n    b = 1 # in\n} # out\n",
+        );
+        assert_formats_to(
+            "x = { a = { b = { c = 1 } } # out\n} # top\n",
+            &style,
+            "x = {\n    a = { b = { c = 1 } } # out\n} # top\n",
+        );
+    }
+
+    #[test]
+    fn a_comment_carried_onto_the_dotted_line_counts_in_the_width_budget() {
+        let source = "x = {\n deps = [\"aaaaaaaaaa\", \"bbbbbbbbbbbb\", \"cccccccccccc\", \"dddddddddd\", \"eeeeeeeeeeee\", \"ffffffffff\"], # a long comment here\n}\n";
+        let wrapped = "x.deps = [\n    \"aaaaaaaaaa\",\n    \"bbbbbbbbbbbb\",\n    \"cccccccccccc\",\n    \"dddddddddd\",\n    \"eeeeeeeeeeee\",\n    \"ffffffffff\"\n] # a long comment here\n";
+
+        assert_formats_to(source, &TomlStyle::default(), wrapped);
+        assert_formats_to(
+            source,
+            &with(|style| style.arrays = ArrayStyle::Auto),
+            wrapped,
+        );
+    }
+
+    #[test]
+    fn a_held_open_table_keeps_its_comments_at_the_body_indent() {
+        let style = with(|style| style.indent_entries = true);
+
+        assert_formats_to(
+            "[t]\nx = { a = 1 # i\n} # c\ny = 2\n",
+            &style,
+            "[t]\n    x = {\n        a = 1 # i\n    } # c\n    y = 2\n",
+        );
+        assert_formats_to(
+            "[t]\nx = { a = 1 # i\n} # c\n[u]\nz = 1\n",
+            &style,
+            "[t]\n    x = {\n        a = 1 # i\n    } # c\n[u]\n    z = 1\n",
+        );
+        assert_formats_to(
+            "[t]\nx = { a = 1 # i\n} # c\n",
+            &style,
+            "[t]\n    x = {\n        a = 1 # i\n    } # c\n",
         );
     }
 
@@ -4033,6 +4119,43 @@ mod tests {
                 &style
             ),
             "[dependencies]\nserde = {\n    version = \"1.0\" # why\n    # and more\n}\n"
+        );
+    }
+
+    #[test]
+    fn collapsing_a_version_carries_a_comment_from_either_side_of_the_comma() {
+        let style = with(|style| style.cargo_conventions = true);
+
+        assert_formats_to(
+            "[dependencies]\nserde = { version = \"1\" # a\n}\n",
+            &style,
+            "[dependencies]\nserde = \"1\" # a\n",
+        );
+        assert_formats_to(
+            "[dependencies]\nserde = { version = \"1\", # a\n}\n",
+            &style,
+            "[dependencies]\nserde = \"1\" # a\n",
+        );
+        assert_formats_to(
+            "[dependencies]\nserde = { version = \"1\" } # b\n",
+            &style,
+            "[dependencies]\nserde = \"1\" # b\n",
+        );
+    }
+
+    #[test]
+    fn collapsing_a_version_holds_off_rather_than_drop_a_second_comment() {
+        let style = with(|style| style.cargo_conventions = true);
+
+        assert_formats_to(
+            "[dependencies]\nserde = { version = \"1\", # a\n} # b\n",
+            &style,
+            "[dependencies]\nserde = {\n    version = \"1\" # a\n} # b\n",
+        );
+        assert_formats_to(
+            "[dependencies]\nserde = { version = \"1\" # a\n} # b\n",
+            &style,
+            "[dependencies]\nserde = {\n    version = \"1\" # a\n} # b\n",
         );
     }
 

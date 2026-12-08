@@ -50,6 +50,16 @@ Every rewrite consults the `Guard` so frozen regions stay untouched.
 - `toml_edit`'s own regrouping is upstream behaviour. Tests compare position-sensitive properties
   against `tests/support::round_trip`, the `toml_edit`-only baseline, so it is not reported as a
   formatter bug.
+- A single-key inline table collapses to a dotted key (and `--cargo-conventions` turns
+  `{ version = "1" }` into `"1"`) only when at most one comment would land on the resulting line:
+  one after the sole value, before or after its comma (`below_last_value` reads both halves), after
+  each closing brace of the chain, or after the entry. `collapse_carry` counts them, threading the
+  count from the enclosing levels down so a nested table decides exactly as its parent assumed, and
+  `Ctx::dotted` carries that count through the layout walk. Anything more keeps the braces of the
+  outermost table that cannot carry it. A second comment carried onto a line of its own is not a
+  fixed point: the next pass reads it as the prefix of whatever follows (a key, a header, the end
+  of the document), each of which places it differently. The carried comment's width is reserved
+  in the dotted branch before the children lay out.
 - Style options live on `toml_style::TomlStyle`; cargo-aware orderings are `PACKAGE_ORDER`,
   `DEP_ORDER` and `TABLE_ORDER` there. `--style-guide` implements the Rust Style Guide's
   `Cargo.toml` chapter in full.

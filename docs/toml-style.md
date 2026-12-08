@@ -245,10 +245,26 @@ The collapse is skipped when:
   }
   ```
 
-A comment that *does* share the value's line survives the collapse:
+A comment that *does* share the value's line survives the collapse, whether it
+was written after the value, after the comma that follows it, or after a
+closing brace:
 
 ```toml rf:skip arrow table, not a formatter run
 project = { path = "x" } # keep   ->   project.path = "x" # keep
+```
+
+That line holds one comment, though. When the comments after the value and
+after each closing brace add up to more than one, the outermost table that can
+still collapse does, and the tables inside it keep their braces, each comment
+staying beside the brace it followed:
+
+```toml rf:fixed-point
+m = {
+    a = 1 # inner
+} # outer
+x.a = {
+    b = 1 # in
+} # out
 ```
 
 A dotted key the author wrote is left as it is, wherever it appears — inside
@@ -758,8 +774,10 @@ Two things the preset deliberately leaves out:
 - `--cargo-conventions`. It turns a table into a string, which changes the
   value tree beyond any reordering ([Guarantee 2](#guarantees)), so it stays
   opt-in. It turns `dep = { version = "1" }` into `dep = "1"` inside a
-  dependency table, merging any trailing comment onto the shorter line, and
-  leaves an entry with more than one field alone.
+  dependency table, carrying a comment from after the value, the comma or the
+  closing brace onto the shorter line. It leaves alone an entry with more than
+  one field, and one with more comments than that line can hold, the same rule
+  as [dotted keys](#dotted-keys).
 
 ## TOML 1.0 and TOML 1.1
 

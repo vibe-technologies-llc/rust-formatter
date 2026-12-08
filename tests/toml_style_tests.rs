@@ -499,6 +499,35 @@ fn a_version_only_table_is_only_collapsed_on_request() {
     );
 }
 
+#[test]
+fn collapsing_a_version_keeps_every_comment_through_the_binary() {
+    let cases = [
+        (
+            "[dependencies]\nserde = { version = \"1\" # a\n}\n",
+            "[dependencies]\nserde = \"1\" # a\n",
+        ),
+        (
+            "[dependencies]\nserde = { version = \"1\", # a\n}\n",
+            "[dependencies]\nserde = \"1\" # a\n",
+        ),
+        (
+            "[dependencies]\nserde = { version = \"1\" } # b\n",
+            "[dependencies]\nserde = \"1\" # b\n",
+        ),
+        (
+            "[dependencies]\nserde = { version = \"1\", # a\n} # b\n",
+            "[dependencies]\nserde = {\n    version = \"1\" # a\n} # b\n",
+        ),
+    ];
+
+    for (source, expected) in cases {
+        let once = styled(source, &["--cargo-conventions"]);
+
+        assert_eq!(once, expected);
+        assert_eq!(styled(&once, &["--cargo-conventions"]), once);
+    }
+}
+
 // --------------------------------------------------------- the style guide
 
 #[test]

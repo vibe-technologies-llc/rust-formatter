@@ -1,0 +1,35 @@
+two.a = {
+    b = 1, # in
+} # out
+two_inner.a.b = 1 # in
+two_outer.a.b = 1 # out
+two_top.a.b = 1 # top
+two_all = {
+    a = {
+        b = 1, # in
+    }, # out
+} # top
+three.a = {
+    b = {
+        c = 1, # in
+    }, # mid
+} # out
+three_mid.a.b.c = 1 # mid
+three_out.a.b.c = 1 # out
+three_all = {
+    a = {
+        b = {
+            c = 1, # in
+        }, # mid
+    }, # out
+} # top
+comma.a = {
+    b = 1, # in
+} # out
+
+[t]
+x = {
+    a = 1, # i
+} # c
+y.a.b = 1 # out
+z = 2
