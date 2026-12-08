@@ -185,25 +185,6 @@ Wrong output, lost content, crashes and unsafe behaviour in code that ships. Fou
   - Done when: a test stages DIRTY, rewrites the working file to CLEAN, and asserts
     `--staged --check` exits 1.
 
-- [builder] **`hook install` and `hook uninstall` destroy edits to an installed hook** (medium)
-  - Where: `src/hook.rs:150-152`, `:181-183` (the script says "Editing this file is fine"),
-    `:244-251`, `:294-296`.
-  - What goes wrong: any file with the `# rust-formatter-hook:` marker counts as ours. Re-installing
-    (to upgrade or change mode) overwrites the user's added lines and reports "upgraded"; uninstall
-    deletes them.
-  - Fix: treat a marked file whose bytes match no generated version as foreign, or back it up before
-    rewriting, and stop promising that edits are safe.
-  - Done when: a test plants a marked hook with an extra line and pins the outcome (refuse, back up,
-    or overwrite with a notice).
-
-- [builder] **`hook install` writes into a shared `core.hooksPath` without notice** (low)
-  - Where: `src/git.rs:156-178`, `src/hook.rs:221-259`.
-  - What goes wrong: a global `core.hooksPath` installs the hook for every repository that shares
-    it, and a framework directory such as `.husky/_` gets it written into generated output.
-  - Fix: say so, or require confirmation, when the hooks directory lies outside this repository's git
-    directory.
-  - Done when: a test with an absolute `core.hooksPath` outside the repository pins the message.
-
 - [builder] **The `$HOME` boundary compares an uncanonicalised `HOME`** (low)
   - Where: `src/detector.rs:271-278`, `src/cargo_config.rs:183-188`.
   - What goes wrong: with `/home` a symlink to `/var/home`, the canonical ancestors never match
