@@ -31,13 +31,14 @@ Wrong output, lost content, crashes and unsafe behaviour in code that ships. Fou
   - Done when: `sorting_around_a_region_is_a_fixed_point_with_a_table_split_by_it` passes
     un-ignored and its carve-out is deleted.
 
-- [builder] **A header or dotted entry just after a `# fmt: on` still walls off its run** (low)
-  - Where: `src/toml_sort.rs` (`Guard::seam` counts only plain `key = value` entries in an
-    all-plain run).
-  - What goes wrong: when the entry a region's `# fmt: on` sits above is a table header or a dotted
-    key, or the run after the region holds a dotted entry, the entries after the region stay in
-    written order under the sort flags.
-  - Fix: extend the seam handoff to header and dotted entries, carrying their frozen prefix cover
-    the way plain entries now do.
-  - Done when: a header run and a dotted run after a region are sorted, the region stays
-    byte-identical, and the output is a one-pass fixed point.
+- [builder] **Reordering a dotted dependency's fields puts its attached comment above a detached
+  one** (low)
+  - Where: `src/toml_sort.rs` (the dotted-table reorder that moves the first leaf's leading
+    comment onto the new first leaf).
+  - What goes wrong: `[dependencies]` / `aaa = "1"` / `# detached` / blank / `# attached` /
+    `zzz.features = []` / `zzz.version = "1"` under `--sort-dep-fields` comes out with `# attached`
+    above `# detached`: the whole prefix moves as one block and the blank-line split is lost.
+  - Fix: move only the attached part (after the last blank line) to the new first leaf, and leave
+    the detached block where it was.
+  - Done when: that input keeps `# detached`, the blank line and `# attached` in order, as a one-pass
+    fixed point.
