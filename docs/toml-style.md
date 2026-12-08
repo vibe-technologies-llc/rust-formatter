@@ -372,7 +372,9 @@ indented value wraps that much sooner.
 ## Comments
 
 Every comment is rewritten to a canonical form: the `#`, any further `#` that
-immediately followed it, one space, and the trimmed body.
+immediately followed it, one space, and the body with its leading and trailing
+spaces and tabs removed. Any other whitespace character at the edge of the body,
+such as a no-break space or an ideographic space, is kept.
 
 ```toml rf:skip arrow table, not a formatter run
 #no space      ->   # no space
@@ -399,7 +401,8 @@ a = [
 ]
 ```
 
-Comments at the end of the document are kept; trailing whitespace alone is
+Comments at the end of the document are kept, and the document ends on exactly
+one newline after the last one; trailing whitespace and blank lines alone are
 dropped.
 
 ## Directives

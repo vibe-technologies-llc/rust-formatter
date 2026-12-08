@@ -20,6 +20,8 @@ use crate::{
     versions::{DepRequest, Resolution, SkipReason, VersionLookup, VersionRecord},
 };
 
+const COMMENT_PAD: [char; 3] = [' ', '\t', '\r'];
+
 /// What a manifest cannot say about itself: the workspace value behind
 /// `rust-version.workspace = true`.
 #[derive(Clone, Copy, Debug, Default)]
@@ -620,16 +622,16 @@ impl<'a> Formatter<'a> {
     fn document_trailing(&self, doc: &mut DocumentMut, cover: Option<Cover>) {
         let current = raw_to_str(Some(doc.trailing()), self.source);
         let rebuilt = self.comment_block(Some(doc.trailing()), CommentBlock::flush(0), cover);
-        // Trailing whitespace alone is dropped, but a directive can ask for a
-        // blank line at the end of the file and mean it.
-        let trailing = if cover.is_none() && rebuilt.trim().is_empty() {
-            ""
+        let trailing = if cover.is_some() {
+            rebuilt
+        } else if rebuilt.trim().is_empty() {
+            Cow::Borrowed("")
         } else {
-            &rebuilt
+            Cow::Owned(format!("{}\n", rebuilt.trim_end_matches('\n')))
         };
 
         if current != trailing {
-            doc.set_trailing(trailing);
+            doc.set_trailing(trailing.into_owned());
         }
     }
 
@@ -1411,11 +1413,6 @@ impl<'a> Formatter<'a> {
         }
 
         let text = normalize_newlines(old);
-        // Only the segments strictly between the previous line and the one this
-        // block ends on are lines of its own: inside a wrapped container the
-        // first closes the line the opening bracket sits on, and the last is the
-        // leading whitespace of whatever follows — unless it is a comment with no
-        // newline after it, which is a file's last line.
         let mut segments = text.split('\n');
 
         if block.open_newline {
@@ -1426,7 +1423,7 @@ impl<'a> Formatter<'a> {
 
         if lines
             .last()
-            .is_some_and(|line| !line.trim_start().starts_with('#'))
+            .is_some_and(|line| !line.trim_start_matches(COMMENT_PAD).starts_with('#'))
         {
             lines.pop();
         }
@@ -1438,13 +1435,11 @@ impl<'a> Formatter<'a> {
             out.push('\n');
         }
 
-        // A container never opens on a blank line, so blanks only survive above
-        // the first comment when the block starts flush against a table body.
         let mut wrote = !block.open_newline;
         let mut blanks = 0;
 
         for line in lines {
-            let trimmed = line.trim();
+            let trimmed = line.trim_matches(COMMENT_PAD);
             if let Some(rest) = trimmed.strip_prefix('#') {
                 if wrote {
                     out.extend(std::iter::repeat_n('\n', blanks.min(style.max_blank_lines)));
@@ -2267,21 +2262,10 @@ fn inline_body_has_comment(table: &InlineTable, source: &str) -> bool {
             .any(|(path, value)| key_has_comment(&path, source) || value_has_comment(value, source))
 }
 
-/// Columns of a rendering with its surrounding decor whitespace trimmed away,
-/// tracked as an absolute column so a tab reaches the right stop.
-///
-/// A newline inside the trimmed span belongs to the value itself, and no column
-/// count describes it.
 struct InlineWidth {
     tab_width: usize,
     start: usize,
-    /// Column just after the last non-whitespace character.
-    end: usize,
-    /// Column the next character lands on, whitespace included.
-    cursor: usize,
-    started: bool,
-    pending_newline: bool,
-    interior_newline: bool,
+    text: String,
 }
 
 impl InlineWidth {
@@ -2289,39 +2273,23 @@ impl InlineWidth {
         Self {
             tab_width,
             start,
-            end: start,
-            cursor: start,
-            started: false,
-            pending_newline: false,
-            interior_newline: false,
+            text: String::new(),
         }
     }
 
     fn get(&self) -> Option<usize> {
-        (!self.interior_newline).then_some(self.end)
+        let trimmed = self.text.trim();
+
+        if trimmed.contains(['\n', '\r']) {
+            return None;
+        }
+        Some(toml_width::advance(self.start, trimmed, self.tab_width))
     }
 }
 
 impl std::fmt::Write for InlineWidth {
     fn write_str(&mut self, s: &str) -> std::fmt::Result {
-        for ch in s.chars() {
-            if ch.is_whitespace() {
-                if self.started {
-                    self.cursor = toml_width::advance_char(self.cursor, ch, self.tab_width);
-                    self.pending_newline |= ch == '\n' || ch == '\r';
-                }
-                continue;
-            }
-            if self.started {
-                self.interior_newline |= self.pending_newline;
-            } else {
-                self.cursor = self.start;
-                self.started = true;
-            }
-            self.pending_newline = false;
-            self.cursor = toml_width::advance_char(self.cursor, ch, self.tab_width);
-            self.end = self.cursor;
-        }
+        self.text.push_str(s);
         Ok(())
     }
 }
@@ -2465,7 +2433,7 @@ fn set_suffix(decor: &mut Decor, source: &str, new: &str) {
 
 fn push_hash_comment(out: &mut String, comment: &str) {
     let extra_hashes = comment.bytes().take_while(|&b| b == b'#').count();
-    let body = comment.trim_start_matches('#').trim();
+    let body = comment.trim_start_matches('#').trim_matches(COMMENT_PAD);
 
     out.push('#');
     for _ in 0..extra_hashes {
@@ -4186,6 +4154,48 @@ mod tests {
     fn a_document_that_is_only_a_comment_keeps_it() {
         assert_eq!(fmt("#a comment"), "# a comment\n");
         assert_eq!(fmt("a = 1\n# tail"), "a = 1\n# tail\n");
+    }
+
+    #[test]
+    fn a_comment_keeps_the_unicode_whitespace_at_its_edges() {
+        let source = "a = 1 #\u{a0}nbsp\u{3000}\n#\u{2028}line\u{2028}\nb = 2\n";
+
+        assert_eq!(
+            fmt(source),
+            "a = 1 # \u{a0}nbsp\u{3000}\n# \u{2028}line\u{2028}\nb = 2\n"
+        );
+        assert_eq!(fmt(&fmt(source)), fmt(source));
+    }
+
+    #[test]
+    fn blank_lines_after_the_last_comment_are_dropped() {
+        assert_eq!(fmt("a = 1\n# end\n\n\n"), "a = 1\n# end\n");
+        assert_eq!(fmt("a = 1\n\n\n"), "a = 1\n");
+        assert_eq!(fmt("a = 1\n# end\n  \n\t\n"), "a = 1\n# end\n");
+        assert_eq!(fmt("a = 1\n# one\n\n# two\n\n"), "a = 1\n# one\n\n# two\n");
+    }
+
+    #[test]
+    fn a_region_left_open_at_the_end_keeps_its_trailing_blank_lines() {
+        let source = "a = 1\n# fmt: off\nb   =   2\n# end\n\n\n";
+
+        assert_eq!(fmt(source), source);
+    }
+
+    #[test]
+    fn an_emoji_presentation_sequence_counts_two_columns_when_promoting() {
+        let style = with(|style| {
+            style.inline_tables = InlineTableStyle::Section;
+            style.max_width = 22;
+        });
+        let narrow = "[t]\na = { x = \"w\", y = 1 }\n";
+        let wide = "[t]\na = { x = \"\u{26a0}\u{fe0f}\", y = 1 }\n";
+
+        let out = fmt_with(wide, &style);
+
+        assert_eq!(fmt_with(narrow, &style), narrow);
+        assert_eq!(out, "[t]\n[t.a]\nx = \"\u{26a0}\u{fe0f}\"\ny = 1\n");
+        assert_eq!(fmt_with(&out, &style), out);
     }
 
     #[test]
