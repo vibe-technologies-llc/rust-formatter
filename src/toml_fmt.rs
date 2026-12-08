@@ -124,18 +124,10 @@ fn format_regions(
     let mut doc = parsed.into_mut();
     let guard = Guard::of(freeze.as_ref());
 
-    // Both rewrites run before layout: sorting decides which header opens the
-    // document, and a shortened key changes what fits on a line.
-    if style.sorts() {
-        toml_sort::sort_document(doc.as_table_mut(), input, style, guard);
-    }
     if style.normalize_keys {
         normalize_table_keys(doc.as_table_mut(), input, guard);
     }
 
-    // Promotion is width-driven, so it has to see the final key spellings, and
-    // it can change which header opens the document — hence a throwaway probe
-    // before the formatter that reads `leading_header`.
     Formatter {
         source: input,
         style,
@@ -147,6 +139,10 @@ fn format_regions(
         header_index: Cell::new(0),
     }
     .promote_sections(&mut doc, guard);
+
+    if style.sorts() {
+        toml_sort::sort_document(doc.as_table_mut(), input, style, guard);
+    }
 
     let formatter = Formatter {
         source: input,

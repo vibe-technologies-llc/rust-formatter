@@ -451,6 +451,227 @@ fn a_whitespace_only_line_separates_groups() {
     }
 }
 
+fn sorted_once(source: &str, flags: &[&str]) -> String {
+    let out = styled(source, flags);
+
+    assert_eq!(styled(&out, flags), out, "not a fixed point:\n{out}");
+    out
+}
+
+#[test]
+fn the_opening_block_of_the_document_stays_at_the_top() {
+    let source = concat!(
+        "# Licence header\n",
+        "# SPDX: MIT\n",
+        "\n",
+        "[dependencies]\n",
+        "zzz = \"1\"\n",
+        "\n",
+        "[package]\n",
+        "name = \"x\"\n",
+    );
+    let expected = concat!(
+        "# Licence header\n",
+        "# SPDX: MIT\n",
+        "\n",
+        "[package]\n",
+        "name = \"x\"\n",
+        "\n",
+        "[dependencies]\n",
+        "zzz = \"1\"\n",
+    );
+
+    assert_eq!(sorted_once(source, &["--sort-tables"]), expected);
+}
+
+#[test]
+fn a_comment_attached_to_the_first_table_moves_with_it() {
+    let source = "# about deps\n[dependencies]\nzzz = \"1\"\n\n[package]\nname = \"x\"\n";
+    let expected = "[package]\nname = \"x\"\n\n# about deps\n[dependencies]\nzzz = \"1\"\n";
+
+    assert_eq!(sorted_once(source, &["--sort-tables"]), expected);
+}
+
+#[test]
+fn the_opening_block_of_a_target_list_stays_above_it() {
+    let source = concat!(
+        "# ---- binaries ----\n",
+        "\n",
+        "[[bin]]\n",
+        "name = \"zzz\"\n",
+        "\n",
+        "# about aaa\n",
+        "[[bin]]\n",
+        "name = \"aaa\"\n",
+    );
+    let expected = concat!(
+        "# ---- binaries ----\n",
+        "\n",
+        "# about aaa\n",
+        "[[bin]]\n",
+        "name = \"aaa\"\n",
+        "\n",
+        "[[bin]]\n",
+        "name = \"zzz\"\n",
+    );
+
+    assert_eq!(sorted_once(source, &["--sort-targets"]), expected);
+}
+
+#[test]
+fn a_group_heading_stays_at_the_head_of_its_group() {
+    let source = concat!(
+        "[dependencies]\n",
+        "serde = \"1\"\n",
+        "\n",
+        "# ---- networking ----\n",
+        "\n",
+        "tokio = \"1\"\n",
+        "# about hyper\n",
+        "hyper = \"1\"\n",
+    );
+    let expected = concat!(
+        "[dependencies]\n",
+        "serde = \"1\"\n",
+        "\n",
+        "# ---- networking ----\n",
+        "\n",
+        "# about hyper\n",
+        "hyper = \"1\"\n",
+        "tokio = \"1\"\n",
+    );
+
+    assert_eq!(
+        sorted_once(source, &["--sort-deps", "--sort-grouped"]),
+        expected
+    );
+}
+
+#[test]
+fn a_comment_over_a_blank_line_opens_a_group_where_it_stands() {
+    let source = concat!(
+        "[dependencies]\n",
+        "zzz = \"1\"\n",
+        "# end of the first group\n",
+        "\n",
+        "bbb = \"1\"\n",
+        "aaa = \"2\"\n",
+    );
+    let expected = concat!(
+        "[dependencies]\n",
+        "zzz = \"1\"\n",
+        "# end of the first group\n",
+        "\n",
+        "aaa = \"2\"\n",
+        "bbb = \"1\"\n",
+    );
+
+    assert_eq!(
+        sorted_once(source, &["--sort-deps", "--sort-grouped"]),
+        expected
+    );
+}
+
+#[test]
+fn the_opening_block_of_a_table_stays_under_its_header() {
+    let source = "[dependencies]\n# pinned for the MSRV\n\nzzz = \"1\"\naaa = \"2\"\n";
+    let expected = "[dependencies]\n# pinned for the MSRV\n\naaa = \"2\"\nzzz = \"1\"\n";
+
+    for flags in [&["--sort-deps"][..], &["--sort-deps", "--sort-grouped"]] {
+        assert_eq!(sorted_once(source, flags), expected, "{flags:?}");
+    }
+}
+
+#[test]
+fn without_grouping_a_detached_heading_travels_with_the_entry_below_it() {
+    let source = concat!(
+        "[dependencies]\n",
+        "serde = \"1\"\n",
+        "\n",
+        "# ---- networking ----\n",
+        "\n",
+        "tokio = \"1\"\n",
+        "hyper = \"1\"\n",
+    );
+    let expected = concat!(
+        "[dependencies]\n",
+        "hyper = \"1\"\n",
+        "\n",
+        "serde = \"1\"\n",
+        "# ---- networking ----\n",
+        "\n",
+        "tokio = \"1\"\n",
+    );
+
+    assert_eq!(sorted_once(source, &["--sort-deps"]), expected);
+    assert_eq!(
+        sorted_once(source, &["--sort-deps", "--toml-max-blank-lines", "0"]),
+        "[dependencies]\nhyper = \"1\"\nserde = \"1\"\n# ---- networking ----\ntokio = \"1\"\n"
+    );
+}
+
+#[test]
+fn grouped_sorting_reads_its_groups_after_promotion() {
+    let flags = [
+        "--sort-deps",
+        "--sort-grouped",
+        "--toml-inline-tables",
+        "section",
+        "--toml-max-width",
+        "60",
+    ];
+    let source = concat!(
+        "[dependencies]\n",
+        "zzz = \"1\"\n",
+        "\n",
+        "big = { version = \"1\", features = [\"aaaaaaaaaaa\", \"bbbbbbbbbbbbbb\", \"ccccccccccc\"] }\n",
+        "mmm = \"2\"\n",
+    );
+    let expected = concat!(
+        "[dependencies]\n",
+        "mmm = \"2\"\n",
+        "zzz = \"1\"\n",
+        "\n",
+        "[dependencies.big]\n",
+        "version = \"1\"\n",
+        "features = [\"aaaaaaaaaaa\", \"bbbbbbbbbbbbbb\", \"ccccccccccc\"]\n",
+    );
+
+    assert_eq!(sorted_once(source, &flags), expected);
+}
+
+#[test]
+fn a_promoted_table_sorts_among_the_headers_of_its_group() {
+    let flags = [
+        "--sort-deps",
+        "--sort-grouped",
+        "--toml-inline-tables",
+        "section",
+        "--toml-max-width",
+        "60",
+    ];
+    let source = concat!(
+        "[dependencies]\n",
+        "zzz = \"1\"\n",
+        "yyy = { version = \"1\", features = [\"aaaaaaaaaaa\", \"bbbbbbbbbbbbbb\", \"ccccccccccc\"] }\n",
+        "mmm = \"2\"\n",
+        "[dependencies.aaa]\n",
+        "version = \"3\"\n",
+    );
+    let expected = concat!(
+        "[dependencies]\n",
+        "mmm = \"2\"\n",
+        "zzz = \"1\"\n",
+        "[dependencies.aaa]\n",
+        "version = \"3\"\n",
+        "[dependencies.yyy]\n",
+        "version = \"1\"\n",
+        "features = [\"aaaaaaaaaaa\", \"bbbbbbbbbbbbbb\", \"ccccccccccc\"]\n",
+    );
+
+    assert_eq!(sorted_once(source, &flags), expected);
+}
+
 #[test]
 fn grouping_refuses_the_cap_that_would_erase_its_own_input() {
     formatter()

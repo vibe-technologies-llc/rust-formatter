@@ -37,11 +37,14 @@ A change that weakens any of them is a bug, not a trade-off.
    on render, so when that moves lines the regions are re-read off the regrouped text.
 2. Parse, then take everything span-based (frozen regions as a `Freeze`/`Guard`, dependency spans,
    `rust-version`) before `into_mut` drops the spans.
-3. Sort (`toml_sort`) and normalize keys, both before layout: sorting decides which header opens
-   the document and a shortened key changes what fits.
-4. A probe `Formatter` promotes inline tables to sections, which is width-driven; then the real
-   `Formatter` walks the tree (layout, width budget in `toml_width`, comments, version rewrites).
-5. Render, then align (`toml_align`) as a text pass when alignment is on.
+3. Normalize keys: a shortened key changes what fits.
+4. A probe `Formatter` promotes inline tables to sections, which is width-driven and can change
+   which header opens the document, so it runs before the real one reads `leading_header`.
+5. Sort (`toml_sort`), after promotion and before layout: sorting decides which header opens the
+   document, and `--sort-grouped` reads its groups off the blank lines of the body promotion left,
+   so a second pass sees the same groups.
+6. The real `Formatter` walks the tree (layout, width budget in `toml_width`, comments, version
+   rewrites). Render, then align (`toml_align`) as a text pass when alignment is on.
 
 Every rewrite consults the `Guard` so frozen regions stay untouched.
 
@@ -60,6 +63,19 @@ Every rewrite consults the `Guard` so frozen regions stay untouched.
   fixed point: the next pass reads it as the prefix of whatever follows (a key, a header, the end
   of the document), each of which places it differently. The carried comment's width is reserved
   in the dotted branch before the children lay out.
+- Sorting permutes a table's map order, but what a reader sees is two sequences: body lines
+  (values and dotted entries, in map order; a dotted entry renders from its leaves, so its decor
+  lives one or more levels down) and headers (in `position` order, so permuting the map alone is
+  invisible for them). `toml_sort` groups and sorts the two apart (`Placement`). Each keeps
+  positional slots: body lines are refilled in map order, and each header subtree is handed a
+  contiguous run of the positions its group already held, which keeps blocks in place in the wider
+  document and converges in one pass. A slot keeps the leading blank lines of its line, and at the
+  head of a run (`Permutation::heads`) the whole detached comment block above it
+  (`split_detached`: everything through the last blank line). Without `--sort-grouped` a detached
+  block further down moves with its entry, since a boundary drawn by a blank line would vanish
+  under `--toml-max-blank-lines 0` and break the fixed point.
+- An entry a directive froze is a wall: it ends a run and opens the next in both sequences, since
+  sorting past it would carry the region away from the lines it was written against.
 - Style options live on `toml_style::TomlStyle`; cargo-aware orderings are `PACKAGE_ORDER`,
   `DEP_ORDER` and `TABLE_ORDER` there. `--style-guide` implements the Rust Style Guide's
   `Cargo.toml` chapter in full.

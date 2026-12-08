@@ -691,7 +691,8 @@ what it describes, so a commented array is left alone entirely.
 
 `--sort-targets` orders `[[bin]]`, `[[example]]`, `[[test]]` and `[[bench]]` at
 the document root by each section's `name`, with a missing `name` treated as
-empty. Each section keeps the blank lines and comments it was written with.
+empty. Each section keeps the blank lines and comments it was written with,
+except the [detached block](#what-moves-with-what) that opens the list.
 
 ### The document sequence
 
@@ -726,8 +727,16 @@ bbb = "3"                     aaa = "4"
 aaa = "4"                     bbb = "3"
 ```
 
-A line holding only spaces or tabs separates groups like an empty one. The blank
-lines themselves do not move, so the groups keep their sizes.
+A line holding only spaces or tabs separates groups like an empty one, and a
+blank line anywhere above an entry counts, including one between a comment and
+the entry. The blank lines themselves do not move, so the groups keep their
+sizes.
+
+Groups are read off the layout the file is about to have. A table's own entries
+and its `[table.sub]` headers render apart, so they are grouped apart: an entry
+and a header never share a group. `--toml-inline-tables section` promotes before
+anything is sorted, so a promoted table leaves the body, taking the blank line
+and comments above it along, and joins the headers.
 `--sort-grouped` cannot be combined with `--toml-max-blank-lines 0`, which would
 delete the blank lines it reads.
 
@@ -746,6 +755,61 @@ zzz = "1"                     # about aaa
 # about aaa                   aaa = "2"
 aaa = "2"                     zzz = "1"
 ```
+
+A comment block with a blank line between it and the entry below is detached:
+it heads whatever follows rather than one entry. At the head of a sorted run
+(the document, a table's entries, its subtable headers, a `[[bin]]`-style list,
+or a group under `--sort-grouped`) a detached block stays at the head while the
+entries under it are sorted, so a licence header stays at the top of the file
+and a group heading stays above its group. A comment block with no blank line
+under it still moves with the entry it sits on.
+
+```toml rf:before-after
+# before
+# Licence: MIT
+
+[dependencies]
+serde = "1"
+
+[package]
+name = "demo"
+
+# after --sort-tables
+# Licence: MIT
+
+[package]
+name = "demo"
+
+[dependencies]
+serde = "1"
+```
+
+```toml rf:before-after
+# before
+[dependencies]
+serde = "1"
+
+# ---- networking ----
+
+tokio = "1"
+hyper = "1"
+
+# after --sort-deps --sort-grouped
+[dependencies]
+serde = "1"
+
+# ---- networking ----
+
+hyper = "1"
+tokio = "1"
+```
+
+Without `--sort-grouped`, a detached block in the middle of a table travels
+with the entry below it, blank line included, the way an attached one does. It
+does not end a run there: the blank line that would mark the boundary is gone
+after a pass with `--toml-max-blank-lines 0`, and the next pass would sort
+across it, so the output would not be a fixed point. Use `--sort-grouped` to
+keep such a heading over its own entries.
 
 ## The Rust Style Guide
 

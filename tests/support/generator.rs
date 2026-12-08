@@ -284,6 +284,7 @@ const INDENT: &str = "    ";
 pub struct Lead {
     pub blanks: usize,
     pub comments: Vec<String>,
+    pub detached_by: usize,
 }
 
 impl Lead {
@@ -295,6 +296,11 @@ impl Lead {
             out.push('#');
             out.push_str(comment);
             out.push('\n');
+        }
+        if !self.comments.is_empty() {
+            for _ in 0..self.detached_by {
+                out.push('\n');
+            }
         }
     }
 }
@@ -850,8 +856,16 @@ fn arb_value() -> impl Strategy<Value = GenValue> {
 }
 
 fn arb_lead() -> impl Strategy<Value = Lead> {
-    (0usize..3, prop::collection::vec(arb_comment(), 0..3))
-        .prop_map(|(blanks, comments)| Lead { blanks, comments })
+    (
+        0usize..3,
+        prop::collection::vec(arb_comment(), 0..3),
+        prop::sample::select(&[0usize, 0, 1, 2][..]),
+    )
+        .prop_map(|(blanks, comments, detached_by)| Lead {
+            blanks,
+            comments,
+            detached_by,
+        })
 }
 
 fn arb_trailing() -> impl Strategy<Value = Option<String>> {

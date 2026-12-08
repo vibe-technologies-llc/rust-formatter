@@ -1,6 +1,6 @@
-use std::cmp::Ordering;
+use std::{cmp::Ordering, mem};
 
-use toml_edit::{Array, ArrayOfTables, Decor, InlineTable, Item, Key, Table, Value};
+use toml_edit::{Array, ArrayOfTables, Decor, InlineTable, Item, Key, KeyMut, Table, Value};
 
 use crate::{
     toml_directive::Guard,
@@ -208,6 +208,34 @@ fn sortable_array(section: Section, name: &str) -> bool {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Placement {
+    Body,
+    Header,
+}
+
+impl Placement {
+    fn of(item: &Item) -> Self {
+        match item {
+            Item::Table(table) if !table.is_dotted() => Self::Header,
+            Item::ArrayOfTables(_) => Self::Header,
+            Item::Value(_) | Item::Table(_) | Item::None => Self::Body,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Permutation {
+    order: Vec<usize>,
+    heads: Vec<bool>,
+}
+
+impl Permutation {
+    fn is_identity(&self) -> bool {
+        self.order.iter().copied().eq(0..self.order.len())
+    }
+}
+
 fn reorder(table: &mut Table, source: &str, style: &TomlStyle, rule: Rule, guard: Guard<'_>) {
     let names: Vec<String> = table.iter().map(|(name, _)| name.to_owned()).collect();
 
@@ -222,18 +250,17 @@ fn reorder(table: &mut Table, source: &str, style: &TomlStyle, rule: Rule, guard
         .filter(|name| guard.touched(name))
         .collect();
 
-    let order = run_order(table, source, &borrowed, rule, style.sort_grouped, &walls);
+    let permutation = run_order(table, source, &borrowed, rule, style.sort_grouped, &walls);
 
-    if order.iter().copied().eq(0..order.len()) {
+    if permutation.is_identity() {
         return;
     }
 
     let mut blanks = Vec::new();
 
-    body_blanks(table, source, &walls, &mut blanks);
-    set_body_blanks(table, source, &walls, &mut std::iter::repeat(String::new()));
+    take_body_blanks(table, source, &walls, &permutation.heads, &mut blanks);
 
-    let leading_comment = if table.is_dotted() && order[0] != 0 {
+    let leading_comment = if table.is_dotted() && permutation.order[0] != 0 {
         take_first_leaf_comment(table, source)
     } else {
         None
@@ -241,16 +268,18 @@ fn reorder(table: &mut Table, source: &str, style: &TomlStyle, rule: Rule, guard
 
     let mut slots = Vec::new();
 
-    for (name, item) in table.iter() {
-        if !walls.contains(&name) {
-            collect_slots(item, source, &mut slots);
+    for ((key, item), &head) in table.iter_mut().zip(&permutation.heads) {
+        if !walls.contains(&key.get()) {
+            let head = if head { first_position(item) } else { None };
+
+            take_slots(item, source, head, &mut slots);
         }
     }
     slots.sort_by_key(|(position, _)| *position);
 
-    let mut taken = Vec::with_capacity(order.len());
+    let mut taken = Vec::with_capacity(names.len());
 
-    for &index in &order {
+    for &index in &permutation.order {
         let entry = table
             .remove_entry(&names[index])
             .expect("key came from this table");
@@ -275,10 +304,6 @@ fn reorder(table: &mut Table, source: &str, style: &TomlStyle, rule: Rule, guard
     }
 }
 
-/// A permutation that never moves an entry out of the run it sits in. `--sort-grouped`
-/// makes a blank line end a run, so the groups keep their sizes; an entry a
-/// directive froze always ends one and opens the next, because sorting past it
-/// would carry the region away from the lines it was written against.
 fn run_order(
     table: &Table,
     source: &str,
@@ -286,54 +311,94 @@ fn run_order(
     rule: Rule,
     grouped: bool,
     walls: &[&str],
-) -> Vec<usize> {
-    let walled: Vec<bool> = names.iter().map(|name| walls.contains(name)).collect();
-    let starts: Vec<bool> = table
-        .iter()
-        .enumerate()
-        .map(|(index, (name, item))| {
-            walled[index]
-                || index.checked_sub(1).is_some_and(|before| walled[before])
-                || (grouped && entry_starts_group(table, name, item, source))
-        })
-        .collect();
+) -> Permutation {
+    let mut order: Vec<usize> = (0..names.len()).collect();
+    let mut heads = vec![false; names.len()];
 
-    let mut order = Vec::with_capacity(names.len());
-    let mut start = 0;
+    for placement in [Placement::Body, Placement::Header] {
+        let mut groups: Vec<Vec<usize>> = Vec::new();
+        let mut open = false;
 
-    for index in 1..=names.len() {
-        if index < names.len() && !starts[index] {
-            continue;
+        for (index, (name, item)) in table.iter().enumerate() {
+            if walls.contains(&name) {
+                open = false;
+                continue;
+            }
+            if Placement::of(item) != placement {
+                continue;
+            }
+
+            let starts = !open || (grouped && opens_group(table, name, source));
+
+            open = true;
+            heads[index] = starts;
+            match groups.last_mut() {
+                Some(group) if !starts => group.push(index),
+                _ => groups.push(vec![index]),
+            }
         }
 
-        let group = rule.order(&names[start..index]);
+        for group in groups {
+            let keys: Vec<&str> = group.iter().map(|&index| names[index]).collect();
 
-        order.extend(group.into_iter().map(|offset| start + offset));
-        start = index;
+            for (&at, offset) in group.iter().zip(rule.order(&keys)) {
+                order[at] = group[offset];
+            }
+        }
     }
-    order
+    Permutation { order, heads }
 }
 
-fn entry_starts_group(table: &Table, name: &str, item: &Item, source: &str) -> bool {
+fn opens_group(table: &Table, name: &str, source: &str) -> bool {
+    first_line_prefix(table, name, source)
+        .is_some_and(|prefix| !split_detached(&prefix).0.is_empty())
+}
+
+fn first_line_prefix(table: &Table, name: &str, source: &str) -> Option<String> {
+    let (key, item) = table.get_key_value(name)?;
+
     match item {
+        Item::Value(_) => Some(raw_to_str(key.leaf_decor().prefix(), source).into_owned()),
         Item::Table(child) if child.is_dotted() => {
-            let mut blanks = Vec::new();
+            let (first, _) = child.iter().next()?;
 
-            body_blanks(child, source, &[], &mut blanks);
-            blanks.first().is_some_and(|blank| !blank.is_empty())
+            first_line_prefix(child, first, source)
         }
-        Item::Table(_) | Item::ArrayOfTables(_) => {
-            let mut slots = Vec::new();
+        Item::Table(_) | Item::ArrayOfTables(_) => first_header(item)
+            .map(|header| raw_to_str(header.decor().prefix(), source).into_owned()),
+        Item::None => None,
+    }
+}
 
-            collect_slots(item, source, &mut slots);
-            slots
-                .into_iter()
-                .min_by(|(left, _), (right, _)| left.cmp(right))
-                .is_some_and(|(_, blanks)| !blanks.is_empty())
+fn first_header(item: &Item) -> Option<&Table> {
+    let mut headers = Vec::new();
+
+    collect_headers(item, &mut headers);
+    headers.into_iter().min_by_key(|header| header.position())
+}
+
+fn first_position(item: &Item) -> Option<isize> {
+    first_header(item).and_then(Table::position)
+}
+
+fn collect_headers<'a>(item: &'a Item, out: &mut Vec<&'a Table>) {
+    match item {
+        Item::Table(table) => collect_subtree_headers(table, out),
+        Item::ArrayOfTables(tables) => {
+            for table in tables {
+                collect_subtree_headers(table, out);
+            }
         }
-        _ => table
-            .get_key_value(name)
-            .is_some_and(|(key, _)| !leading_blanks(key.leaf_decor(), source).is_empty()),
+        Item::Value(_) | Item::None => {}
+    }
+}
+
+fn collect_subtree_headers<'a>(table: &'a Table, out: &mut Vec<&'a Table>) {
+    if !table.is_dotted() && table.position().is_some() {
+        out.push(table);
+    }
+    for (_, item) in table {
+        collect_headers(item, out);
     }
 }
 
@@ -441,10 +506,17 @@ fn sort_target_array(children: &mut ArrayOfTables, source: &str) {
         return;
     }
 
-    let mut slots = Vec::new();
+    let mut headers = Vec::new();
 
     for child in children.iter() {
-        collect_subtree_slots(child, source, &mut slots);
+        collect_subtree_headers(child, &mut headers);
+    }
+
+    let head = headers.into_iter().filter_map(Table::position).min();
+    let mut slots = Vec::new();
+
+    for child in children.iter_mut() {
+        take_subtree_slots(child, source, head, &mut slots);
     }
     slots.sort_by_key(|(position, _)| *position);
 
@@ -462,33 +534,30 @@ fn sort_target_array(children: &mut ArrayOfTables, source: &str) {
     }
 }
 
-/// Header tables render in `position` order, not map order, so permuting the map
-/// alone is invisible for `[dependencies.serde]`-style entries. Each direct
-/// child's whole subtree is handed a contiguous run of the slots the group
-/// already occupied, which keeps the block in place in the wider document and
-/// converges after one pass.
 type Slot = (isize, String);
 
-fn collect_slots(item: &Item, source: &str, out: &mut Vec<Slot>) {
+fn take_slots(item: &mut Item, source: &str, head: Option<isize>, out: &mut Vec<Slot>) {
     match item {
-        Item::Table(table) => collect_subtree_slots(table, source, out),
+        Item::Table(table) => take_subtree_slots(table, source, head, out),
         Item::ArrayOfTables(tables) => {
-            for table in tables {
-                collect_subtree_slots(table, source, out);
+            for table in tables.iter_mut() {
+                take_subtree_slots(table, source, head, out);
             }
         }
-        _ => {}
+        Item::Value(_) | Item::None => {}
     }
 }
 
-fn collect_subtree_slots(table: &Table, source: &str, out: &mut Vec<Slot>) {
+fn take_subtree_slots(table: &mut Table, source: &str, head: Option<isize>, out: &mut Vec<Slot>) {
     if !table.is_dotted()
         && let Some(position) = table.position()
     {
-        out.push((position, leading_blanks(table.decor(), source)));
+        let anchored = take_anchored(table.decor_mut(), source, head == Some(position));
+
+        out.push((position, anchored));
     }
-    for (_, item) in table {
-        collect_slots(item, source, out);
+    for (_, item) in table.iter_mut() {
+        take_slots(item, source, head, out);
     }
 }
 
@@ -500,7 +569,7 @@ fn assign_slots(item: &mut Item, source: &str, slots: &mut impl Iterator<Item = 
                 assign_subtree_slots(table, source, slots);
             }
         }
-        _ => {}
+        Item::Value(_) | Item::None => {}
     }
 }
 
@@ -517,26 +586,37 @@ fn assign_subtree_slots(table: &mut Table, source: &str, slots: &mut impl Iterat
     }
 }
 
-/// The blank lines above each line a table's body renders, in render order. A
-/// dotted entry renders from the leaf of its path, so the decor that carries the
-/// blank lives one or more levels down.
-///
-/// `skip` names the entries of this table that are walls; it is empty for every
-/// nested call, whose keys live in their own namespace.
-fn body_blanks(table: &Table, source: &str, skip: &[&str], out: &mut Vec<String>) {
-    for (name, item) in table {
-        if skip.contains(&name) {
-            continue;
+fn take_body_blanks(
+    table: &mut Table,
+    source: &str,
+    skip: &[&str],
+    heads: &[bool],
+    out: &mut Vec<String>,
+) {
+    for ((key, item), &head) in table.iter_mut().zip(heads) {
+        let mut pending_head = head;
+
+        if !skip.contains(&key.get()) {
+            take_line_blanks(key, item, source, &mut pending_head, out);
         }
-        match item {
-            Item::Value(_) => {
-                if let Some((key, _)) = table.get_key_value(name) {
-                    out.push(leading_blanks(key.leaf_decor(), source));
-                }
+    }
+}
+
+fn take_line_blanks(
+    mut key: KeyMut<'_>,
+    item: &mut Item,
+    source: &str,
+    head: &mut bool,
+    out: &mut Vec<String>,
+) {
+    match item {
+        Item::Value(_) => out.push(take_anchored(key.leaf_decor_mut(), source, mem::take(head))),
+        Item::Table(child) if child.is_dotted() => {
+            for (key, item) in child.iter_mut() {
+                take_line_blanks(key, item, source, head, out);
             }
-            Item::Table(child) if child.is_dotted() => body_blanks(child, source, &[], out),
-            _ => {}
         }
+        Item::Table(_) | Item::ArrayOfTables(_) | Item::None => {}
     }
 }
 
@@ -576,10 +656,38 @@ fn split_blanks(prefix: &str) -> (&str, &str) {
     prefix.split_at(prefix.len() - rest.len())
 }
 
-fn leading_blanks(decor: &Decor, source: &str) -> String {
-    let prefix = raw_to_str(decor.prefix(), source);
+fn split_detached(prefix: &str) -> (&str, &str) {
+    let mut detached = 0;
+    let mut line_start = 0;
 
-    split_blanks(&prefix).0.to_owned()
+    for (newline, _) in prefix.match_indices('\n') {
+        if prefix[line_start..newline]
+            .trim_matches([' ', '\t', '\r'])
+            .is_empty()
+        {
+            detached = newline + 1;
+        }
+        line_start = newline + 1;
+    }
+    prefix.split_at(detached)
+}
+
+fn take_anchored(decor: &mut Decor, source: &str, head: bool) -> String {
+    let prefix = raw_to_str(decor.prefix(), source).into_owned();
+    let (anchored, rest) = if head {
+        split_detached(&prefix)
+    } else {
+        split_blanks(&prefix)
+    };
+
+    if anchored.is_empty() {
+        return String::new();
+    }
+
+    let anchored = anchored.to_owned();
+
+    decor.set_prefix(rest.to_owned());
+    anchored
 }
 
 fn set_leading_blanks(decor: &mut Decor, source: &str, blanks: &str) {
@@ -1125,5 +1233,60 @@ mod tests {
         let out = format_toml(source, &style(|style| style.sort_deps = true)).expect("formats");
 
         assert_eq!(keys_of(&out, "dependencies"), ["aaa", "mmm", "zzz"]);
+    }
+
+    #[test]
+    fn a_detached_block_ends_at_the_last_blank_line() {
+        assert_eq!(split_detached("# a\n\n# b\n"), ("# a\n\n", "# b\n"));
+        assert_eq!(split_detached("\n# a\n"), ("\n", "# a\n"));
+        assert_eq!(split_detached("# a\n \t\n    "), ("# a\n \t\n", "    "));
+        assert_eq!(
+            split_detached("# a\r\n\r\n# b\r\n"),
+            ("# a\r\n\r\n", "# b\r\n")
+        );
+        assert_eq!(split_detached("# a\n"), ("", "# a\n"));
+        assert_eq!(split_detached(""), ("", ""));
+    }
+
+    #[test]
+    fn body_entries_and_headers_are_grouped_apart() {
+        let source = concat!(
+            "[dependencies]\n",
+            "zzz = \"1\"\n",
+            "\n",
+            "nnn = \"2\"\n",
+            "mmm = \"2\"\n",
+            "[dependencies.bbb]\n",
+            "v = 1\n",
+            "[dependencies.aaa]\n",
+            "v = 2\n",
+        );
+        let doc: DocumentMut = source.parse().expect("test input parses");
+        let table = doc["dependencies"].as_table().expect("a table");
+        let names: Vec<&str> = table.iter().map(|(name, _)| name).collect();
+
+        let permutation = run_order(table, source, &names, Rule::Version, true, &[]);
+
+        assert_eq!(
+            permutation,
+            Permutation {
+                order: vec![0, 2, 1, 4, 3],
+                heads: vec![true, true, false, true, false],
+            }
+        );
+    }
+
+    #[test]
+    fn a_group_heading_keeps_its_slot_while_the_group_is_sorted() {
+        let source = "[dependencies]\na = \"1\"\n\n# heading\n\nzzz = \"1\"\nmmm = \"2\"\n";
+        let style = style(|style| {
+            style.sort_deps = true;
+            style.sort_grouped = true;
+        });
+
+        assert_eq!(
+            sorted(source, &style),
+            "[dependencies]\na = \"1\"\n\n# heading\n\nmmm = \"2\"\nzzz = \"1\"\n"
+        );
     }
 }
