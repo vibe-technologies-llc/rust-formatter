@@ -1,28 +1,6 @@
-//! Annotated Rust snippet fixtures for the formatter.
-//!
-//! Files live under `tests/fixtures/rust/**/*.rs.in`. A leading run of
-//! `// @key: value` lines is the harness directive block and is stripped
-//! before rustfmt sees the file. Everything after that — including every
-//! other comment — is the source under test. Goldens land at
-//! `tests/expected/rust/{preset}/{relative/stem}.out`.
-//!
-//! Known keys: `presets`, `config`, `edition`, `style-edition`, `range`
-//! (repeatable), `stdin-filepath`, `assert`. An unknown key fails the suite
-//! so a typo cannot silently drop a check.
-//!
-//! Defaults: every snippet runs under `default`, `comments`, `literals` and
-//! `strict`; output is a fixed point; comment *content* is preserved;
-//! `#[rustfmt::skip]` regions are byte-identical when that attribute is
-//! present. `@assert: no-comments-kept` (and the `no-` forms of the others)
-//! opts one out.
-
 use std::path::{Path, PathBuf};
 
-use assert_cmd::Command;
-
-use super::rust_comments;
-
-pub const PRESETS: [&str; 4] = ["default", "comments", "literals", "strict"];
+use super::{isolation, presets::RUST_PRESETS, rust_comments};
 
 const KNOWN_KEYS: [&str; 7] = [
     "presets",
@@ -106,8 +84,7 @@ pub fn discover(root: &Path) -> Result<Vec<Snippet>, String> {
 }
 
 pub fn format(snippet: &Snippet, preset: &str, cache_dir: &Path) -> Result<String, String> {
-    let mut cmd = Command::cargo_bin("rust-formatter")
-        .map_err(|err| format!("cargo bin rust-formatter: {err}"))?;
+    let mut cmd = isolation::formatter();
 
     cmd.env("RUST_FORMATTER_CACHE_DIR", cache_dir)
         .args(["--stdin", "--stdin-filepath"])
@@ -191,10 +168,10 @@ fn parse_text(path: PathBuf, stem: String, text: &str) -> Result<Snippet, String
             "presets" => {
                 presets = split_csv(value);
                 for name in &presets {
-                    if !PRESETS.contains(&name.as_str()) {
+                    if !RUST_PRESETS.contains(&name.as_str()) {
                         return Err(err(format!(
                             "unknown preset `{name}`; known: {}",
-                            PRESETS.join(", ")
+                            RUST_PRESETS.join(", ")
                         )));
                     }
                 }
@@ -226,7 +203,7 @@ fn parse_text(path: PathBuf, stem: String, text: &str) -> Result<Snippet, String
     }
 
     if presets.is_empty() {
-        presets = PRESETS.iter().map(|name| (*name).to_owned()).collect();
+        presets = RUST_PRESETS.iter().map(|name| (*name).to_owned()).collect();
     }
 
     Ok(Snippet {

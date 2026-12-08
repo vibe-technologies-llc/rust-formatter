@@ -29,7 +29,7 @@ workspace member `xtask/`, and `fuzz/` as its own separate workspace. Edition 20
 | Deep proptest | `just test-deep 20000` |
 | Prove suites skip without rustfmt | `just test-no-toolchain` (`cargo xtask no-toolchain`) |
 | Differential corpus sweep vs a git ref | `just corpus` / `just corpus-toml` (`cargo xtask corpus --help`) |
-| Fuzz | `just fuzz 300` (cargo-fuzz + nightly) |
+| Fuzz | `just fuzz 300` or `just fuzz 300 rust-pass` (cargo-fuzz + nightly) |
 | Benches | `cargo bench --locked` |
 
 Tests that drive Rust formatting need a nightly rustfmt (`rustup toolchain install nightly

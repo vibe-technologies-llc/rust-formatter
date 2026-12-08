@@ -3,6 +3,8 @@ mod corpus;
 mod error;
 mod fuzz;
 mod no_toolchain;
+#[path = "../../tests/support/presets.rs"]
+mod presets;
 mod tree;
 
 use std::process::ExitCode;
@@ -32,7 +34,7 @@ enum Task {
                       corpus unavailable."
     )]
     Corpus(corpus::Options),
-    #[command(about = "Seed the corpus from tests/fixtures and fuzz format_toml")]
+    #[command(about = "Seed a fuzz target's corpus from the test fixtures and fuzz it")]
     Fuzz(fuzz::Options),
     #[command(about = "Prove every test binary skips rather than fails without a rustfmt")]
     NoToolchain,

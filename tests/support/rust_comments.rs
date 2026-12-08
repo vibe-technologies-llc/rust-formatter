@@ -1,11 +1,51 @@
-/// Comment bodies in a Rust source, in source order, with markers stripped.
-///
-/// Written against the raw bytes rather than rustc's lexer: an oracle that
-/// shared the implementation's idea of where a comment is cannot catch the
-/// implementation dropping one. It knows only that comment syntax inside a
-/// string, a raw string, a byte/C string or a char literal is not a comment,
-/// and that block comments nest.
-pub fn comments(src: &str) -> Vec<String> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Marker {
+    Plain,
+    OuterDoc,
+    InnerDoc,
+}
+
+impl Marker {
+    fn of_line(text: &str) -> (Self, &str) {
+        if text.starts_with("////") {
+            (Self::Plain, &text[2..])
+        } else if let Some(rest) = text.strip_prefix("///") {
+            (Self::OuterDoc, rest)
+        } else if let Some(rest) = text.strip_prefix("//!") {
+            (Self::InnerDoc, rest)
+        } else {
+            (Self::Plain, &text[2..])
+        }
+    }
+
+    fn of_block(text: &str) -> (Self, &str) {
+        if text.starts_with("/***") || text.starts_with("/**/") {
+            (Self::Plain, &text[2..])
+        } else if let Some(rest) = text.strip_prefix("/**") {
+            (Self::OuterDoc, rest)
+        } else if let Some(rest) = text.strip_prefix("/*!") {
+            (Self::InnerDoc, rest)
+        } else {
+            (Self::Plain, &text[2..])
+        }
+    }
+
+    fn tag(self) -> &'static str {
+        match self {
+            Self::Plain => "//",
+            Self::OuterDoc => "///",
+            Self::InnerDoc => "//!",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Comment {
+    pub marker: Marker,
+    pub body: String,
+}
+
+pub fn comments(src: &str) -> Vec<Comment> {
     let bytes = src.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -23,7 +63,7 @@ pub fn comments(src: &str) -> Vec<String> {
                     while i < bytes.len() && bytes[i] != b'\n' {
                         i += 1;
                     }
-                    out.push(line_body(&src[start..i]));
+                    out.push(line_comment(&src[start..i]));
                     continue;
                 }
                 b'*' => {
@@ -31,7 +71,7 @@ pub fn comments(src: &str) -> Vec<String> {
 
                     let inner = if closed { &src[i..end] } else { &src[i..] };
 
-                    out.push(block_body(inner, closed));
+                    out.push(block_comment(inner, closed));
                     i = end;
                     continue;
                 }
@@ -43,25 +83,27 @@ pub fn comments(src: &str) -> Vec<String> {
     out
 }
 
-/// Whitespace-collapsed concatenation of every comment body.
-///
-/// `wrap_comments` and `normalize_comments` may turn a block into line comments
-/// and reflow the lines; they must not drop a word. Decorative `*` prefixes on
-/// block-comment continuation lines are stripped before the collapse, so a
-/// `/** * foo */` doc comment fingerprints the same as `/// foo`.
 pub fn fingerprint(src: &str) -> String {
-    collapse(
-        &comments(src)
-            .iter()
-            .map(|body| normalize_body(body))
-            .collect::<Vec<_>>()
-            .join(" "),
-    )
+    let mut groups: Vec<(Marker, Vec<String>)> = Vec::new();
+
+    for comment in comments(src) {
+        let words = normalize_body(&comment.body);
+
+        if words.is_empty() {
+            continue;
+        }
+        match groups.last_mut() {
+            Some((marker, bodies)) if *marker == comment.marker => bodies.push(words),
+            _ => groups.push((comment.marker, vec![words])),
+        }
+    }
+    groups
+        .iter()
+        .map(|(marker, bodies)| format!("{} {}", marker.tag(), bodies.join(" ")))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
-/// The item immediately following each `#[rustfmt::skip]` / `#![rustfmt::skip]`,
-/// as a substring of `src`. Interior spacing that rustfmt would otherwise
-/// collapse has to appear in the formatted output.
 pub fn skip_regions(src: &str) -> Vec<String> {
     let bytes = src.as_bytes();
     let mut out = Vec::new();
@@ -92,34 +134,25 @@ pub fn skip_regions(src: &str) -> Vec<String> {
     out
 }
 
-fn line_body(text: &str) -> String {
-    let rest = if text.starts_with("////") {
-        &text[2..]
-    } else if let Some(rest) = text.strip_prefix("///") {
-        rest
-    } else if let Some(rest) = text.strip_prefix("//!") {
-        rest
-    } else {
-        &text[2..]
-    };
-    rest.trim_end_matches('\r').to_owned()
+fn line_comment(text: &str) -> Comment {
+    let (marker, rest) = Marker::of_line(text);
+
+    Comment {
+        marker,
+        body: rest.trim_end_matches('\r').to_owned(),
+    }
 }
 
-fn block_body(text: &str, closed: bool) -> String {
-    let mut inner = if text.starts_with("/***") {
-        &text[2..]
-    } else if let Some(rest) = text.strip_prefix("/**") {
-        rest
-    } else if let Some(rest) = text.strip_prefix("/*!") {
-        rest
-    } else {
-        &text[2..]
-    };
+fn block_comment(text: &str, closed: bool) -> Comment {
+    let (marker, mut inner) = Marker::of_block(text);
 
     if closed {
         inner = inner.strip_suffix("*/").unwrap_or(inner);
     }
-    inner.to_owned()
+    Comment {
+        marker,
+        body: inner.to_owned(),
+    }
 }
 
 fn normalize_body(body: &str) -> String {
@@ -150,9 +183,6 @@ fn at_boundary(bytes: &[u8], i: usize) -> bool {
     i == 0 || !is_ident_continue(bytes[i - 1])
 }
 
-/// If `i` starts a string, raw string, byte/C string or char literal, the
-/// index just past it. Lifetimes are consumed too, so `'a` is never read as
-/// an unclosed char.
 fn skip_literal(bytes: &[u8], i: usize) -> Option<usize> {
     if i >= bytes.len() {
         return None;
@@ -449,15 +479,18 @@ fn item_end(bytes: &[u8], start: usize) -> Option<usize> {
         }
         match bytes[i] {
             b'(' => round += 1,
-            b')' => round = round.saturating_sub(1),
             b'[' => square += 1,
-            b']' => square = square.saturating_sub(1),
             b'{' => {
                 curly += 1;
                 seen_curly = true;
             }
+            b')' if round == 0 => return trimmed_end(bytes, start, i),
+            b']' if square == 0 => return trimmed_end(bytes, start, i),
+            b'}' if curly == 0 => return trimmed_end(bytes, start, i),
+            b')' => round -= 1,
+            b']' => square -= 1,
             b'}' => {
-                curly = curly.saturating_sub(1);
+                curly -= 1;
                 if seen_curly && round == 0 && square == 0 && curly == 0 {
                     if else_follows(bytes, i + 1) {
                         i += 1;
@@ -472,4 +505,11 @@ fn item_end(bytes: &[u8], start: usize) -> Option<usize> {
         i += 1;
     }
     None
+}
+
+fn trimmed_end(bytes: &[u8], start: usize, close: usize) -> Option<usize> {
+    let end = bytes[start..close]
+        .iter()
+        .rposition(|byte| !byte.is_ascii_whitespace())?;
+    Some(start + end + 1)
 }

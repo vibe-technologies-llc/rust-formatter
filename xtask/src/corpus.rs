@@ -12,19 +12,9 @@ use similar::TextDiff;
 use crate::{
     cargo,
     error::{Error, Result},
+    presets::{RUST_PRESETS, TOML_PRESETS},
     tree,
 };
-
-pub const TOML_PRESETS: [&str; 7] = [
-    "default",
-    "compact",
-    "expand",
-    "everything",
-    "cargo",
-    "narrow-tabs",
-    "aligned-indented",
-];
-const RUST_PRESETS: [&str; 4] = ["default", "comments", "literals", "strict"];
 
 const COPIES: [&str; 3] = ["a", "b", "c"];
 const FIRST_PASS: &str = "c.pass1";

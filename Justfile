@@ -26,7 +26,7 @@ test-ignored:
 
 # A deeper proptest budget than the 256 cases `test` runs.
 test-deep cases="20000":
-    RUST_FORMATTER_PROPTEST_CASES={{cases}} cargo nextest run --locked --release --test property_tests
+    RUST_FORMATTER_PROPTEST_CASES={{cases}} cargo nextest run --locked --release --test property_tests --test rust_pass_properties
 
 # Regenerate every golden under tests/expected/. Read the diff before committing
 # it -- that diff is the whole point of the files.
@@ -60,8 +60,8 @@ corpus *args:
 corpus-toml *args:
     cargo xtask corpus --no-rust {{args}}
 
-fuzz seconds="300":
-    cargo xtask fuzz --seconds {{seconds}}
+fuzz seconds="300" target="format-toml":
+    cargo xtask fuzz --target {{target}} --seconds {{seconds}}
 
 coverage:
     cargo llvm-cov nextest --all-features --locked --html

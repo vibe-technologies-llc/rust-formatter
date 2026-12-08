@@ -1011,7 +1011,9 @@ name = "rust-formatter-fuzz"
 version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
+ "proc-macro2",
  "rust-formatter",
+ "syn 3.0.10",
  "toml_edit",
 ]
 

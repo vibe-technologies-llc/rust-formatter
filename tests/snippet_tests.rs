@@ -7,8 +7,9 @@ use std::{
 
 use support::{
     golden, needs_nightly, nightly_available,
-    rust_comments::{comments, fingerprint, skip_regions},
-    snippets::{self, PRESETS, Snippet},
+    presets::RUST_PRESETS,
+    rust_comments::{Marker, comments, fingerprint, skip_regions},
+    snippets::{self, Snippet},
 };
 
 fn fixtures_dir() -> PathBuf {
@@ -213,7 +214,7 @@ fn every_listed_preset_is_a_rust_preset() {
     for snippet in load() {
         for preset in &snippet.presets {
             assert!(
-                PRESETS.contains(&preset.as_str()),
+                RUST_PRESETS.contains(&preset.as_str()),
                 "{} names unknown preset {preset}",
                 snippet.stem
             );
@@ -264,14 +265,16 @@ fn comment_scanner_skips_strings_and_nests_blocks() {
         crate::foo();
         br#"raw // no"#;
     "##;
-    let bodies = comments(src);
+    let found = comments(src);
 
-    assert_eq!(bodies.len(), 2, "{bodies:?}");
-    assert!(bodies[0].contains("keep me"), "{bodies:?}");
-    assert!(bodies[1].contains("outer"), "{bodies:?}");
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found[0].body.contains("keep me"), "{found:?}");
+    assert!(found[1].body.contains("outer"), "{found:?}");
     assert!(
-        !bodies.iter().any(|body| body.contains("not // a comment")),
-        "{bodies:?}"
+        !found
+            .iter()
+            .any(|comment| comment.body.contains("not // a comment")),
+        "{found:?}"
     );
 }
 
@@ -281,6 +284,55 @@ fn fingerprint_survives_block_to_line_normalize() {
     let lines = "// an old-style block comment that is long\n// enough to need wrapping\n";
 
     assert_eq!(fingerprint(block), fingerprint(lines));
+}
+
+#[test]
+fn fingerprint_keeps_the_marker_kind() {
+    let outer = "/// a doc comment\nfn f() {}\n";
+    let inner = "//! a doc comment\nfn f() {}\n";
+    let plain = "// a doc comment\nfn f() {}\n";
+    let four_slashes = "//// a doc comment\nfn f() {}\n";
+    let outer_block = "/** a doc comment */\nfn f() {}\n";
+    let inner_block = "/*! a doc comment */\nfn f() {}\n";
+    let plain_block = "/*** a doc comment */\nfn f() {}\n";
+
+    assert_ne!(fingerprint(outer), fingerprint(plain));
+    assert_ne!(fingerprint(inner), fingerprint(plain));
+    assert_ne!(fingerprint(outer), fingerprint(inner));
+    assert_eq!(fingerprint(four_slashes), fingerprint(plain));
+    assert_eq!(fingerprint(outer_block), fingerprint(outer));
+    assert_eq!(fingerprint(inner_block), fingerprint(inner));
+    assert_eq!(fingerprint(plain_block), fingerprint(plain));
+}
+
+#[test]
+fn fingerprint_merges_a_wrapped_doc_comment_but_not_its_neighbours() {
+    let joined = "/// one two three four\n// five\nfn f() {}\n";
+    let wrapped = "/// one two\n/// three four\n// five\nfn f() {}\n";
+    let moved = "/// one two\n// three four\n// five\nfn f() {}\n";
+
+    assert_eq!(fingerprint(joined), fingerprint(wrapped));
+    assert_ne!(fingerprint(joined), fingerprint(moved));
+}
+
+#[test]
+fn comments_carry_their_marker() {
+    let found = comments("/// a\n//! b\n// c\n/** d */\n/*! e */\n/* f */\n/**/\n//// g\n");
+    let markers: Vec<Marker> = found.iter().map(|comment| comment.marker).collect();
+
+    assert_eq!(
+        markers,
+        [
+            Marker::OuterDoc,
+            Marker::InnerDoc,
+            Marker::Plain,
+            Marker::OuterDoc,
+            Marker::InnerDoc,
+            Marker::Plain,
+            Marker::Plain,
+            Marker::Plain,
+        ]
+    );
 }
 
 #[test]
@@ -319,4 +371,12 @@ fn f() {
     assert_eq!(regions.len(), 1, "{regions:?}");
     assert!(regions[0].contains("three(  );"), "{}", regions[0]);
     assert!(!regions[0].contains("after"), "{}", regions[0]);
+}
+
+#[test]
+fn skip_scanner_stops_at_the_list_that_holds_the_attribute() {
+    let src = "fn f(#[rustfmt::skip] x: u8) {\n    let a = 1;\n    go(a);\n}\n";
+    let regions = skip_regions(src);
+
+    assert_eq!(regions, ["x: u8"]);
 }

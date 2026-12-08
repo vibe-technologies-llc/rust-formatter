@@ -1220,7 +1220,8 @@ doctests, so `cargo test --doc` runs them. The `Justfile` wraps all of this:
 `just update-expect` regenerates the goldens under `tests/expected/` -- review
 that diff before committing it. `just test-ignored` runs the registry sweeps that
 read `~/.cargo/registry`, `just corpus` a differential sweep against a git ref,
-and `just fuzz` the fuzz targets.
+and `just fuzz` the fuzz targets (`just fuzz 300 rust-pass` for the Rust
+post-pass).
 
 The corpus sweep, the fuzz run and `just test-no-toolchain` are `cargo xtask`
 tasks in `xtask/`, so they also run without `just`; `cargo xtask --help` lists

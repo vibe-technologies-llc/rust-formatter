@@ -7,13 +7,15 @@ publish = false
 [package.metadata]
 cargo-fuzz = true
 
-# Its own workspace on purpose: the root is a single package, and drawing the
-# fuzz crate into it would put libfuzzer-sys and a nightly-only build flag in
-# every ordinary `cargo build`.
 [workspace]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 
 [dependencies]
 libfuzzer-sys = "0.4.13"
+proc-macro2 = { version = "1.0.107", default-features = false, features = ["span-locations"] }
+syn = { version = "3.0.10", default-features = false, features = ["full", "parsing"] }
 toml_edit = { version = "0.25.21", features = ["serde"] }
 
 [dependencies.rust-formatter]
@@ -22,6 +24,13 @@ path = ".."
 [[bin]]
 name = "format_toml"
 path = "fuzz_targets/format_toml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rust_pass"
+path = "fuzz_targets/rust_pass.rs"
 test = false
 doc = false
 bench = false

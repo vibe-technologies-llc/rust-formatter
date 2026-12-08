@@ -1,26 +1,14 @@
 mod support;
 
 use proptest::prelude::*;
-use rust_formatter::format_toml;
+use rust_formatter::{format_toml, settings};
 use support::{
-    Profile, arb_style, generator::arb_doc, parse_spellings, parse_tree, profiles, regions,
-    regions_survive, regroup_moves_a_region, round_trip,
+    Profile, arb_style,
+    generator::arb_doc,
+    parse_spellings, parse_tree,
+    presets::{RUST_PRESETS, TOML_PRESETS},
+    profiles, proptest_config, regions, regions_survive, regroup_moves_a_region, round_trip,
 };
-
-/// The stock budget is 256 cases, which this suite burns through in about a
-/// second. `RUST_FORMATTER_PROPTEST_CASES` is the deep mode -- see the
-/// `test-deep` recipe in the `Justfile`.
-fn config() -> ProptestConfig {
-    let cases = std::env::var("RUST_FORMATTER_PROPTEST_CASES")
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(256);
-    ProptestConfig {
-        cases,
-        max_shrink_iters: 8192,
-        ..ProptestConfig::default()
-    }
-}
 
 fn check(src: &str, profile: &Profile) -> Result<(), TestCaseError> {
     let baseline = round_trip(src).expect("round trip");
@@ -114,7 +102,7 @@ fn check(src: &str, profile: &Profile) -> Result<(), TestCaseError> {
 }
 
 proptest! {
-    #![proptest_config(config())]
+    #![proptest_config(proptest_config())]
 
     /// Guards the generator itself. Without this, a generator that quietly
     /// emitted unparseable documents would make every property below pass
@@ -144,5 +132,22 @@ proptest! {
     #[test]
     fn generated_styles_hold_every_guarantee(doc in arb_doc(), profile in arb_style()) {
         check(&doc.render(), &profile)?;
+    }
+}
+
+#[test]
+fn every_builtin_preset_is_swept() {
+    let listed: Vec<&str> = TOML_PRESETS.iter().chain(&RUST_PRESETS).copied().collect();
+
+    for name in settings::BUILTIN_PRESETS {
+        let resolved = settings::builtin_preset(name);
+        let covered = listed
+            .iter()
+            .any(|listed| settings::builtin_preset(listed) == resolved);
+
+        assert!(
+            covered,
+            "built-in preset `{name}` is in neither list of tests/support/presets.rs"
+        );
     }
 }

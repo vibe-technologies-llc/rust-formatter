@@ -19,7 +19,7 @@ pub mod registry;
 pub mod registry_http;
 pub mod report;
 pub mod runner;
-mod rust_pass;
+pub mod rust_pass;
 pub mod rustfmt_config;
 pub mod selection;
 pub mod semver;
