@@ -56,8 +56,8 @@ audit of 2026-12-07 at `dd65393`. See [ROADMAP.md](ROADMAP.md) for the entry for
 
 - [builder] **The README and docs promise behaviour the code does not have** (low)
   - Where and what:
-    - `README.md:319-321`: `Format failed: ..` and `Nothing to format` cannot be reached as
-      described. A plain directory with nothing to format gives an error and exit 2.
+    - `README.md:336`: `Nothing to format` cannot be reached as described. A plain directory with
+      nothing to format gives an error and exit 2.
     - `README.md:1005`: an unparseable file is described as one `<path>:<line>:<column>: <message>`
       line; the real output is prefixed `Error:` with a multi-line snippet.
     - `README.md:394`: says every JSON `path` is absolute; stdin mode reports `<stdin>` or

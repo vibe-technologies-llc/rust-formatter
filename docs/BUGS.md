@@ -370,15 +370,6 @@ Wrong output, lost content, crashes and unsafe behaviour in code that ships. Fou
     text from the bytes the write path would produce.
   - Done when: a golden diff for a no-final-newline file applies cleanly with `git apply`.
 
-- [builder] **Diffs and listed paths have their escape bytes stripped when colour is off** (medium)
-  - Where: `src/output.rs:66` (`strip_str` on all product text), `src/lib.rs:188`, `:284`, `:298`.
-  - What goes wrong (reproduced): a source line holding a raw ESC sequence loses it in a piped
-    `--check` diff, so the diff shows a line that is not in the file. A file name with ESC bytes is
-    listed as a path that does not exist. With colour on, the same bytes reach the terminal raw.
-  - Fix: paint only when colour is on and write content and paths untouched; escape control
-    characters in names and content when painting.
-  - Done when: tests with ESC in content and in a file name compare piped output with the bytes.
-
 - [builder] **A change of line endings only fails `--check` with an empty diff** (medium)
   - Where: `src/runner.rs:2523`, `:2569`, `:3945` (`decode_source`), `src/report.rs:506`.
   - What goes wrong (reproduced): `--check --config newline_style=Windows` on an LF file exits 1
@@ -395,20 +386,6 @@ Wrong output, lost content, crashes and unsafe behaviour in code that ships. Fou
   - Fix: collect these notes into `FormatResult.warnings`, or give `Streams` a JSON-aware note sink.
   - Done when: a JSON test asserts the toolchain and "did not settle" warnings in the envelope.
 
-- [builder] **`--print-settings` aborts on a closed pipe** (medium)
-  - Where: `src/cli.rs:1877` (`print!`).
-  - What goes wrong (reproduced 6 of 6): `rust-formatter --print-settings | true` panics with
-    "failed printing to stdout: Broken pipe" and aborts with a core dump (exit 134).
-  - Fix: route it through the existing `emit` helper that tolerates a broken pipe.
-  - Done when: a test pipes `--print-settings` into a closed reader and gets a clean exit.
-
-- [builder] **`--list-files` drops selection warnings** (low)
-  - Where: `src/lib.rs:166`, `:187`; `README.md:189`.
-  - What goes wrong: the orphan-branch `--since` fallback warning is printed by `-l` and `--check`
-    but not by `--list-files`, and its JSON form has `"warnings": []`.
-  - Fix: emit `plan.warnings` before the listing and include them in the JSON report.
-  - Done when: an orphan-branch test compares `--list-files` with `-l`.
-
 - [builder] **Non-UTF-8 file names are lossy and crash rustfmt** (low)
   - Where: `src/report.rs:309`, `:376`, `:408`, `src/lib.rs:188`, `:284`.
   - What goes wrong: `bad\xff.rs` is listed with U+FFFD, a name with a newline is ambiguous in
@@ -418,10 +395,3 @@ Wrong output, lost content, crashes and unsafe behaviour in code that ships. Fou
   - Fix: report non-UTF-8 paths per file as an error with the lossy name, set `RUSTC_ICE=0` on the
     spawned rustfmt, and offer NUL-separated listings or document the limit.
   - Done when: a test with a non-UTF-8 file name gets a per-file error and leaves no ICE file.
-
-- [builder] **A run with per-file errors prints no summary** (low)
-  - Where: `src/lib.rs:305`.
-  - What goes wrong: a write run that reformats some files and then hits one unparseable file shows
-    only the errors, so the user cannot tell what was rewritten.
-  - Fix: print the summary with an error count even when errors exist.
-  - Done when: a mixed-outcome test asserts both the summary and the errors.
