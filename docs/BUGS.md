@@ -40,33 +40,6 @@ Wrong output, lost content, crashes and unsafe behaviour in code that ships. Fou
     sits on as walled.
   - Done when: entries after a region are sorted and the region itself stays byte-identical.
 
-## Configuration
-
-- [architect] **`unset-config` from any layer beats a typed `--config`** (medium)
-  - Where: `src/cli.rs:1640-1652`, `src/settings.rs:408-413`.
-  - What goes wrong: a repository's `unset-config = ["imports_granularity"]` silently drops
-    `--config imports_granularity=Item` from the command line, with no warning. A user cannot
-    override a file's unset from the CLI or the environment.
-  - Fix: record the layer of each config key and each unset, and let an unset drop only entries from
-    the same or lower layers.
-  - Done when: a precedence test (TESTING.md) covers file unset against CLI set, and the reverse.
-
-- [builder] **A typed `--config edition=` loses to a configured top-level `edition`** (medium)
-  - Where: `src/cli.rs:1667-1693`, `:1439-1448`, `:1868-1869`; `docs/configuration.md:331-333`.
-  - What goes wrong: `rust-formatter.toml` with `edition = "2021"` plus `--config edition=2018` runs
-    2021 with no warning, while the reverse (`--edition` against a file's `[config] edition`) is an
-    `EditionConflict` error.
-  - Fix: compare the layer rank of the two spellings, and treat a CLI `--config edition=` as typed in
-    `reconcile`, or document that the top-level key always wins.
-  - Done when: both cross-layer cases are tested.
-
-- [builder] **`--print-settings` names only the last layer for merged values** (low)
-  - Where: `src/settings.rs:386-413`, `:1022-1062`, `src/cli.rs:1467-1475`.
-  - What goes wrong: an `exclude` list built from workspace and package metadata reports
-    "from: package metadata", and `--config ignore=["a"]` renders as a string, not an array.
-  - Fix: record provenance per element or key, or label merged fields as such.
-  - Done when: a test with a list set in two layers shows both.
-
 ## Dependency versions and the registry
 
 - [builder] **The index cache is keyed by host only** (medium)

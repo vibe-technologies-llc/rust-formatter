@@ -97,19 +97,6 @@ of 2026-12-07 at `dd65393`. Missing regression tests for a specific bug live wit
   - Done when: the suites pass with `RUST_FORMATTER_EXCLUDE='**'`, `http_proxy=http://127.0.0.1:9`
     and a `~/.config/rustfmt/rustfmt.toml` with `max_width = 20` all set.
 
-## Coverage gaps
-
-- [builder] **Settings precedence is tested for single layer pairs only** (medium)
-  - Where: `tests/config_tests.rs:24-310`, `:578-610`; `tests/cli_surface_tests.rs:463-490`.
-  - What goes wrong: no test covers `unset-config` across layers, a typed `--config edition=` against
-    a configured `edition`, the `[config]` map merged key by key, env lists against file lists, a
-    valued flag over a file, a CLI `--preset` over a file key, `RUSTUP_TOOLCHAIN` against metadata,
-    or any malformed env value. Both precedence bugs in BUGS.md pass untouched.
-  - Fix: a table-driven test over (layer A, layer B) pairs for one scalar, one list, one map key and
-    one unset, asserting value and provenance through `--print-settings`; env-shape cases for empty,
-    bare word, bad number and out of range.
-  - Done when: the matrix fails on the code at `dd65393` for the two precedence bugs.
-
 ## Tests that cannot fail for their stated reason
 
 - [builder] **Tautological, racy and root-sensitive tests** (low)
