@@ -40,19 +40,7 @@ Wrong output, lost content, crashes and unsafe behaviour in code that ships. Fou
     sits on as walled.
   - Done when: entries after a region are sorted and the region itself stays byte-identical.
 
-## Runs, errors and panics
-
-- [builder] **A caught panic still prints Rust's default message on stderr** (low)
-  - Where: `src/main.rs`, `src/bin/cargo-rust-formatter.rs` (no panic hook); `pool::catch`.
-  - What goes wrong: a panic is now caught and reported per file (`format-panicked`), but the
-    default hook has already written `thread '..' panicked at ..` to stderr, so
-    `--message-format json` breaks its "stderr stays empty" promise and text mode shows the panic
-    twice.
-  - Fix: install a panic hook in both binaries that records the message and location for the catch
-    site to report, and prints nothing itself (or only under `RUST_BACKTRACE`).
-  - Done when: a binary-level JSON run that panics leaves stderr empty.
-
-## Selection and git
+## Configuration
 
 - [architect] **`unset-config` from any layer beats a typed `--config`** (medium)
   - Where: `src/cli.rs:1640-1652`, `src/settings.rs:408-413`.
@@ -78,16 +66,6 @@ Wrong output, lost content, crashes and unsafe behaviour in code that ships. Fou
     "from: package metadata", and `--config ignore=["a"]` renders as a string, not an array.
   - Fix: record provenance per element or key, or label merged fields as such.
   - Done when: a test with a list set in two layers shows both.
-
-- [builder] **A stray manifest in a shared parent still supplies metadata settings** (low)
-  - Where: `src/detector.rs` `find_cargo_manifest`, `Boundary::project`.
-  - What goes wrong: settings discovery no longer climbs past the start directory without a
-    repository or workspace boundary, but the manifest search still does. A `/tmp/Cargo.toml`
-    planted by another local user becomes the project of `/tmp/scratch`, and its
-    `[package.metadata.rust-formatter]` applies.
-  - Fix: apply the same boundary to the manifest search when no `.git` is found (stop at the start
-    directory, or at a directory owned by another user).
-  - Done when: a test with a `Cargo.toml` in a non-repository parent does not pick it up.
 
 ## Dependency versions and the registry
 

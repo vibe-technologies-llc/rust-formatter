@@ -28,19 +28,6 @@ audit of 2026-12-07 at `dd65393`. See [ROADMAP.md](ROADMAP.md) for the entry for
   - Fix: move one implementation into a shared module (`toml_scan` fits) and call it from both.
   - Done when: one set of functions remains and both passes' comment tests still pass.
 
-## Dev tooling
-
-- [builder] **`just clean` and `xtask corpus` handle paths and refs loosely** (low)
-  - Where: `Justfile:5`, `:76` (`rm -rf {{corpus_tmp}}` unquoted); `xtask/src/corpus.rs:195-206`,
-    `:537-545`; `xtask/src/cargo.rs:264`.
-  - What goes wrong: an `XDG_CACHE_HOME` with a space makes `just clean` delete the wrong
-    directories. A failed or interrupted `git worktree remove` leaves stale `.git/worktrees/ref*`
-    entries, because its exit status is never checked. A `--ref` starting with `-` is parsed by git
-    as an option, and the reference build has no `--locked`.
-  - Fix: quote the substitution; run `git worktree prune` before adding; check the removal status;
-    pass `--` before the ref; build the reference with `--locked` where it has a lockfile.
-  - Done when: `just clean` with a spaced cache path removes only the corpus directory.
-
 ## Documentation drift
 
 - [builder] **The README and docs promise behaviour the code does not have** (low)
