@@ -285,6 +285,7 @@ pub struct FormatResult {
     /// Non-fatal findings, already phrased for display. They never reach
     /// `process_exit_code`.
     pub warnings: Vec<String>,
+    pub alerts: Vec<String>,
     /// What `--full-versions` did to each dependency it considered.
     pub versions: Vec<(PathBuf, VersionRecord)>,
     /// What `--emit stdout` produced, if that is what was asked for.
@@ -795,6 +796,7 @@ pub fn run_format_plan(
     let mut findings: Vec<(PathBuf, TomlIssue)> = Vec::new();
     let mut records: Vec<(PathBuf, VersionRecord)> = Vec::new();
     let mut walk_warnings: Vec<String> = Vec::new();
+    let mut alerts: Vec<String> = Vec::new();
     let mut targets = Vec::with_capacity(plan.targets.len());
 
     let scoped = scoped_targets(
@@ -835,6 +837,7 @@ pub fn run_format_plan(
         findings.extend(outcome.toml.findings);
         records.extend(outcome.toml.records);
         walk_warnings.extend(outcome.warnings);
+        alerts.extend(outcome.alerts);
         targets.push(outcome.target);
     }
 
@@ -864,6 +867,8 @@ pub fn run_format_plan(
 
     walk_warnings.sort_unstable();
     walk_warnings.dedup();
+    alerts.sort_unstable();
+    alerts.dedup();
     warnings.extend(walk_warnings);
     warnings.extend(
         lookup
@@ -881,6 +886,7 @@ pub fn run_format_plan(
         outcomes: changed,
         file_errors: errors,
         warnings,
+        alerts,
         versions: records,
         preview: None,
     })
@@ -1057,6 +1063,7 @@ fn preview_one_file(
         outcomes: Vec::new(),
         file_errors: errors,
         warnings,
+        alerts: Vec::new(),
         versions: records,
         preview: Some(Preview {
             path: path.clone(),
@@ -1255,6 +1262,7 @@ struct TargetOutcome {
     /// Findings from the walk that leave the run usable, such as a cargo
     /// configuration file that did not parse.
     warnings: Vec<String>,
+    alerts: Vec<String>,
     /// The target as it was actually formatted: a workspace-wide run reports
     /// the workspace root, not the member directory the user happened to name.
     target: TargetKind,
@@ -1360,7 +1368,7 @@ fn run_one_target(
     let probe_path_attr = plan.skip_children && metadata.is_some();
     let mut jobs: Vec<pool::Job<'_, WorkerState>> = Vec::new();
 
-    enqueue_rust(&mut jobs, &plan, options, streams, &cache, probe_path_attr);
+    enqueue_rust(&mut jobs, &plan, options, &cache, probe_path_attr);
     for path in &toml_files {
         jobs.push(Box::new(
             move |state: &mut WorkerState, control: &pool::Control| {
@@ -1415,6 +1423,7 @@ fn run_one_target(
         rust.changed.extend(state.rust.changed);
         rust.errors.extend(state.rust.errors);
         rust.warnings.extend(state.rust.warnings);
+        rust.alerts.extend(state.rust.alerts);
         toml.changed.extend(state.toml.changed);
         toml.errors.extend(state.toml.errors);
         toml.findings.extend(state.toml.findings);
@@ -1438,14 +1447,7 @@ fn run_one_target(
 
                 let mut extra_jobs = Vec::new();
 
-                enqueue_rust(
-                    &mut extra_jobs,
-                    &extra_plan,
-                    options,
-                    streams,
-                    &cache,
-                    false,
-                );
+                enqueue_rust(&mut extra_jobs, &extra_plan, options, &cache, false);
 
                 let (extra_states, extra_panics) =
                     pool::run(extra_jobs, options.worker_threads(), WorkerState::default);
@@ -1462,6 +1464,7 @@ fn run_one_target(
                     rust.changed.extend(state.rust.changed);
                     rust.errors.extend(state.rust.errors);
                     rust.warnings.extend(state.rust.warnings);
+                    rust.alerts.extend(state.rust.alerts);
                     fresh.extend(state.fresh);
                 }
             }
@@ -1475,6 +1478,7 @@ fn run_one_target(
     warnings.append(&mut rust.warnings);
 
     Ok(TargetOutcome {
+        alerts: rust.alerts,
         code: rust.code,
         files: rust.files + toml_count,
         rust_changed: rust.changed,
@@ -1696,13 +1700,14 @@ struct RustOutcome {
     /// Deduplicated by the caller, because one invocation per chunk means one
     /// copy per chunk of the same sentence.
     warnings: Vec<String>,
+    alerts: Vec<String>,
     unconfirmed: Vec<PathBuf>,
     unsettled: Vec<PathBuf>,
 }
 
 impl RustOutcome {
-    fn absorb_check(&mut self, path: &Path, check: impl FnOnce() -> Option<FileOutcome>) {
-        match guarded(path, || Ok(check())) {
+    fn absorb_check(&mut self, path: &Path, check: impl FnOnce() -> Result<Option<FileOutcome>>) {
+        match guarded(path, check) {
             Ok(found) => self.changed.extend(found),
             Err(err) => self.errors.push(err),
         }
@@ -1854,7 +1859,6 @@ fn enqueue_rust<'a>(
     jobs: &mut Vec<pool::Job<'a, WorkerState>>,
     plan: &'a RustPlan<'_>,
     options: &'a FormatterOptions,
-    streams: &'a Streams<'_>,
     cache: &'a Cache,
     probe_path_attr: bool,
 ) {
@@ -1879,7 +1883,7 @@ fn enqueue_rust<'a>(
                 if known.pending.is_empty() {
                     return;
                 }
-                match run_rustfmt_chunks(&known.pending, options, rustfmt, streams, args) {
+                match run_rustfmt_chunks(&known.pending, options, rustfmt, args) {
                     Ok(part) => {
                         if part.code != 0 {
                             state.rust.code = part.code;
@@ -1891,6 +1895,7 @@ fn enqueue_rust<'a>(
                         state.rust.changed.extend(part.changed);
                         state.rust.errors.extend(part.errors);
                         state.rust.warnings.extend(part.warnings);
+                        state.rust.alerts.extend(part.alerts);
                         if failed && options.fail_fast {
                             control.stop();
                         }
@@ -2458,13 +2463,12 @@ fn run_rustfmt_chunks(
     files: &[PathBuf],
     options: &FormatterOptions,
     rustfmt: &Rustfmt,
-    streams: &Streams<'_>,
     args: BatchArgs<'_>,
 ) -> Result<RustOutcome> {
     let mode = RustfmtMode::of(options);
 
     if mode == RustfmtMode::Check && rustfmt.unstable_cli() {
-        return check_chunks(files, options, rustfmt, args);
+        return Ok(check_chunks(files, options, rustfmt, args));
     }
 
     let files = with_child_modules(files, options, rustfmt, args)?;
@@ -2473,8 +2477,8 @@ fn run_rustfmt_chunks(
         ..args
     };
     match mode {
-        RustfmtMode::Check => check_chunks_by_text(&files, options, rustfmt, args),
-        RustfmtMode::Write => Ok(write_chunks(&files, options, rustfmt, streams, args)),
+        RustfmtMode::Check => Ok(check_chunks_by_text(&files, options, rustfmt, args)),
+        RustfmtMode::Write => Ok(write_chunks(&files, options, rustfmt, args)),
     }
 }
 
@@ -2505,11 +2509,17 @@ fn check_chunks(
     options: &FormatterOptions,
     rustfmt: &Rustfmt,
     args: BatchArgs<'_>,
-) -> Result<RustOutcome> {
+) -> RustOutcome {
     let mut outcome = RustOutcome::default();
 
     for chunk in files.chunks(RUSTFMT_CHUNK_SIZE) {
-        let reported = rustfmt_json(chunk, options, rustfmt, args)?;
+        let reported = match rustfmt_json(chunk, options, rustfmt, args) {
+            Ok(reported) => reported,
+            Err(err) => {
+                outcome.errors.push(err);
+                continue;
+            }
+        };
         let mut examined: HashSet<PathBuf> = reported
             .errors
             .iter()
@@ -2536,7 +2546,7 @@ fn check_chunks(
             }
         }
     }
-    Ok(outcome)
+    outcome
 }
 
 fn check_one(
@@ -2544,29 +2554,22 @@ fn check_one(
     mismatches: &[RustfmtJsonMismatch],
     options: &FormatterOptions,
     args: BatchArgs<'_>,
-) -> Option<FileOutcome> {
-    let unreadable = || rust_outcome(path, FileStatus::NeedsFormatting, None);
-    let Ok(bytes) = fs::read(path) else {
-        return Some(unreadable());
-    };
-    let Ok(source) = decode_source(&bytes, path) else {
-        return Some(unreadable());
-    };
-
-    let source = source.with_newline_style(args.newline_style);
+) -> Result<Option<FileOutcome>> {
+    let bytes = fs::read(path).map_err(|err| Error::io(path, err))?;
+    let source = decode_source(&bytes, path)?.with_newline_style(args.newline_style);
     let formatted = finish_rust(
         normalize_formatted_rust(&apply_mismatches(&source.text, mismatches)),
         options,
     );
 
     if encode_source(&formatted, &source) == bytes {
-        return None;
+        return Ok(None);
     }
 
     let diff = options
         .wants_diff()
         .then(|| crate::report::unified_diff(path, &source.text, &formatted, options.diff_context));
-    Some(rust_outcome(path, FileStatus::NeedsFormatting, diff))
+    Ok(Some(rust_outcome(path, FileStatus::NeedsFormatting, diff)))
 }
 
 fn check_chunks_by_text(
@@ -2574,14 +2577,20 @@ fn check_chunks_by_text(
     options: &FormatterOptions,
     rustfmt: &Rustfmt,
     args: BatchArgs<'_>,
-) -> Result<RustOutcome> {
+) -> RustOutcome {
     let mut outcome = RustOutcome::default();
 
     for chunk in files.chunks(RUSTFMT_CHUNK_SIZE) {
         let sources = read_sources(chunk, args.newline_style);
-        let emitted = emit_stdout_texts(chunk, &source_texts(&sources), options, rustfmt, args)?;
+        let emitted =
+            match emit_stdout_texts(chunk, &source_texts(&sources), options, rustfmt, args) {
+                Ok(emitted) => emitted,
+                Err(err) => {
+                    outcome.errors.push(err);
+                    continue;
+                }
+            };
 
-        outcome.errors.extend(emitted.errors);
         outcome.warnings.extend(emitted.warnings);
 
         for (path, origin) in chunk.iter().zip(&sources) {
@@ -2589,6 +2598,9 @@ fn check_chunks_by_text(
                 continue;
             };
             let Some(after) = emitted.texts.get(path) else {
+                if is_unexplained(path, &emitted.errors) {
+                    outcome.warnings.push(unconfirmed_warning(path));
+                }
                 outcome.unconfirmed.push(path.clone());
                 continue;
             };
@@ -2616,8 +2628,33 @@ fn check_chunks_by_text(
                 .changed
                 .push(rust_outcome(&shown, FileStatus::NeedsFormatting, diff));
         }
+        outcome.errors.extend(emitted.errors);
     }
-    Ok(outcome)
+    outcome
+}
+
+fn is_unexplained(path: &Path, errors: &[Error]) -> bool {
+    let shown = simplify_path(path.to_path_buf());
+
+    !errors.iter().any(|err| {
+        err.diagnostic()
+            .path
+            .is_none_or(|named| simplify_path(named.to_path_buf()) == shown)
+    })
+}
+
+fn unconfirmed_warning(path: &Path) -> String {
+    format!(
+        "warning: rustfmt returned no text for {}, so it was not verified",
+        simplify_path(path.to_path_buf()).display()
+    )
+}
+
+fn unsettled_alert(path: &Path) -> String {
+    format!(
+        "warning: rustfmt did not settle after {MAX_RUSTFMT_PASSES} passes: {}",
+        simplify_path(path.to_path_buf()).display()
+    )
 }
 
 type SourceFile = Option<(Vec<u8>, SourceText)>;
@@ -2906,7 +2943,6 @@ fn write_chunks(
     files: &[PathBuf],
     options: &FormatterOptions,
     rustfmt: &Rustfmt,
-    streams: &Streams<'_>,
     args: BatchArgs<'_>,
 ) -> RustOutcome {
     let mut outcome = RustOutcome::default();
@@ -2930,14 +2966,9 @@ fn write_chunks(
         outcome.unsettled.extend(part.unsettled);
         outcome.changed.extend(part.changed);
     }
-    if !options.quiet {
-        for path in &outcome.unsettled {
-            let _ = streams.note_line(&format!(
-                "warning: rustfmt did not settle after {MAX_RUSTFMT_PASSES} passes: {}",
-                path.display()
-            ));
-        }
-    }
+    outcome
+        .alerts
+        .extend(outcome.unsettled.iter().map(|path| unsettled_alert(path)));
     outcome
 }
 
@@ -2973,6 +3004,9 @@ fn write_chunk(
             continue;
         };
         let Some(after) = emitted.texts.get(path) else {
+            if is_unexplained(path, &outcome.errors) {
+                outcome.warnings.push(unconfirmed_warning(path));
+            }
             outcome.unconfirmed.push(path.clone());
             continue;
         };
@@ -4837,24 +4871,28 @@ fn rustfmt_stdin(
             source: err,
         })?;
 
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(source.as_bytes())
-            .map_err(|err| Error::io("<stdin>", err))?;
-    }
+    let stdin = child.stdin.take();
+    let (output, written) = thread::scope(|scope| {
+        let writer = scope.spawn(move || match stdin {
+            Some(mut stdin) => stdin.write_all(source.as_bytes()),
+            None => Ok(()),
+        });
+        let output = child.wait_with_output();
+        let written = writer
+            .join()
+            .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
 
-    let output = child
-        .wait_with_output()
-        .map_err(|err| Error::CommandExecutionFailed {
-            command: "rustfmt".to_string(),
-            source: err,
-        })?;
+        (output, written)
+    });
+    let output = output.map_err(|err| Error::CommandExecutionFailed {
+        command: "rustfmt".to_string(),
+        source: err,
+    })?;
 
     if !output.status.success() {
         let code = output.status.code().unwrap_or(1);
         let details = String::from_utf8_lossy(&output.stderr);
-        // The same split a file gets, so an editor buffer reports
-        // `<stdin>:line:column: message` rather than one opaque blob.
+
         return Err(rustfmt_diagnostics(&details, code)
             .into_iter()
             .next()
@@ -4864,6 +4902,8 @@ fn rustfmt_stdin(
                 details: details.trim().to_owned(),
             }));
     }
+
+    written.map_err(|err| Error::io("<stdin>", err))?;
 
     String::from_utf8(output.stdout).map_err(|_| {
         Error::io(
@@ -6087,11 +6127,11 @@ error[E0670]: `async fn` is not permitted in Rust 2015
 
         outcome.absorb_check(Path::new("a.rs"), || panic!("post-pass gave up"));
         outcome.absorb_check(Path::new("b.rs"), || {
-            Some(rust_outcome(
+            Ok(Some(rust_outcome(
                 Path::new("b.rs"),
                 FileStatus::NeedsFormatting,
                 None,
-            ))
+            )))
         });
 
         let diagnostic = outcome.errors[0].diagnostic();
@@ -6170,5 +6210,109 @@ error[E0670]: `async fn` is not permitted in Rust 2015
     #[test]
     fn a_panic_among_several_workers_is_reported_against_its_file() {
         run_with_a_panicking_toml_file(4);
+    }
+
+    #[cfg(unix)]
+    fn rustfmt_gone_after_one_scan(dir: &Path, emit: &str) -> Option<Rustfmt> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let found = Command::new("rustup")
+            .args(["which", "rustfmt", "--toolchain", "nightly"])
+            .output()
+            .ok()
+            .filter(|out| out.status.success())?;
+        let real = String::from_utf8(found.stdout).unwrap();
+        let shim = dir.join("rustfmt");
+
+        fs::write(
+            &shim,
+            format!(
+                "#!/bin/sh\nreal='{}'\ncase \"$*\" in *'--emit {emit}'*) \"$real\" \"$@\"; status=$?; rm -f \"$0\"; exit $status;; esac\nexec \"$real\" \"$@\"\n",
+                real.trim()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let capabilities = capabilities(&shim).unwrap();
+
+        Some(Rustfmt {
+            path: shim,
+            capabilities,
+        })
+    }
+
+    #[cfg(unix)]
+    fn dirty_files(dir: &Path, count: usize) -> Vec<PathBuf> {
+        (0..count)
+            .map(|index| {
+                let path = dir.join(format!("f{index:03}.rs"));
+
+                fs::write(&path, "fn  a( ){}\n").unwrap();
+                path
+            })
+            .collect()
+    }
+
+    #[cfg(unix)]
+    fn batch_args() -> BatchArgs<'static> {
+        BatchArgs {
+            edition: Some("2024"),
+            config_path: None,
+            skip_children: false,
+            newline_style: NewlineStyle::Auto,
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_second_json_chunk_that_cannot_start_keeps_the_findings_of_the_first() {
+        let bin = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+
+        let Some(rustfmt) = rustfmt_gone_after_one_scan(bin.path(), "json") else {
+            return;
+        };
+        let files = dirty_files(project.path(), RUSTFMT_CHUNK_SIZE + 1);
+        let options = FormatterOptions {
+            check: true,
+            ..FormatterOptions::default()
+        };
+
+        let outcome = check_chunks(&files, &options, &rustfmt, batch_args());
+
+        assert_eq!(outcome.changed.len(), RUSTFMT_CHUNK_SIZE);
+        assert!(matches!(
+            outcome.errors.as_slice(),
+            [Error::CommandExecutionFailed { .. }]
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_second_text_chunk_that_cannot_start_keeps_the_findings_of_the_first() {
+        let bin = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+
+        let Some(rustfmt) = rustfmt_gone_after_one_scan(bin.path(), "stdout") else {
+            return;
+        };
+        let files = dirty_files(project.path(), RUSTFMT_CHUNK_SIZE + 1);
+        let options = FormatterOptions {
+            check: true,
+            ..FormatterOptions::default()
+        };
+        let args = BatchArgs {
+            skip_children: true,
+            ..batch_args()
+        };
+
+        let outcome = check_chunks_by_text(&files, &options, &rustfmt, args);
+
+        assert_eq!(outcome.changed.len(), RUSTFMT_CHUNK_SIZE);
+        assert!(matches!(
+            outcome.errors.as_slice(),
+            [Error::CommandExecutionFailed { .. }]
+        ));
     }
 }

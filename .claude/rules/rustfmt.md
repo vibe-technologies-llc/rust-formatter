@@ -54,6 +54,21 @@ paths:
   is formatted up to `MAX_RUSTFMT_PASSES` times to a fixed point; a write run's own output must be
   clean under `--check`. A later pass that fails still writes what the passes before it produced
   and reports the failure; it is not counted as unsettled.
+- A file that never settles is still written, and `FormatResult.alerts` names it: unlike
+  `warnings`, an alert survives `--quiet`, because the next `--check` will reject the file. Both
+  reach the JSON `warnings`. A file rustfmt returned no text for (`unconfirmed`) gets a warning
+  unless an error already explains it, is never recorded as clean in the cache, and does not fail
+  `--check`. `--check` runs one pass, so a file that would oscillate shows up as needing formatting.
+- A file the run cannot read or decode is `Error::Io` in both check strategies, never a
+  `NeedsFormatting` verdict, so it exits `2` in text and JSON.
+- A chunk whose rustfmt cannot be spawned is recorded as an error and the chunks before and after it
+  keep their findings, in `--check` as in a write run.
+- `rustfmt_stdin` feeds stdin from a scoped thread while the child is waited for, so a rustfmt that
+  exits before reading a large buffer is reaped and its own stderr is what the error carries, not
+  `Broken pipe`. Every other spawn captures its output with stdin closed.
+- There is no deadline on any rustfmt or cargo process: a hung one holds its worker, and
+  `--fail-fast` only stops jobs that have not started. That is deliberate (the README says so), not
+  an oversight.
 - A file with no owning manifest is formatted at edition 2024 (`DEFAULT_EDITION`), never rustfmt's
   2015 default. A `rustfmt.toml` that names an edition wins, and then no `--edition` is passed.
 - A UTF-8 BOM and CRLF survive (`SourceText`, `NewlineStyle`) unless rustfmt's `newline_style`

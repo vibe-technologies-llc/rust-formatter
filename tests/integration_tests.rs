@@ -2626,3 +2626,295 @@ fn a_read_only_file_is_refused_and_the_rest_still_written() {
     );
     assert_eq!(fs::read_to_string(&open).unwrap(), "b = 1\n");
 }
+
+#[cfg(unix)]
+fn scripted_rustfmt(dir: &Path, toolchain: &str, script: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let found = Command::new("rustup")
+        .args(["which", "rustfmt", "--toolchain", toolchain])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())?;
+    let real = String::from_utf8(found.stdout).unwrap();
+    let shim = dir.join("rustfmt");
+
+    fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\nreal='{}'\n{script}\nexec \"$real\" \"$@\"\n",
+            real.trim()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+    Some(shim)
+}
+
+#[cfg(unix)]
+const RUN_REAL_ON_FILES: &str =
+    "for arg in \"$@\"; do case \"$arg\" in *.rs) exec \"$real\" \"$@\";; esac; done";
+
+#[cfg(unix)]
+fn json_run(shim: &Path, root: &Path, args: &[&str]) -> (Option<i32>, serde_json::Value) {
+    let output = formatter()
+        .current_dir(root)
+        .env("RUSTFMT", shim)
+        .args(["--message-format", "json"])
+        .args(args)
+        .arg(root)
+        .output()
+        .unwrap();
+    let report = serde_json::from_slice(&output.stdout).unwrap();
+
+    (output.status.code(), report)
+}
+
+#[cfg(unix)]
+fn warning_mentions(report: &serde_json::Value, needle: &str) -> bool {
+    report["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|warning| warning.as_str().is_some_and(|text| text.contains(needle)))
+}
+
+#[cfg(unix)]
+#[test]
+fn a_rustfmt_that_exits_before_reading_its_stdin_is_heard_over_the_broken_pipe() {
+    needs_nightly!();
+
+    let bin = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    let target = root.join("big.rs");
+    let script = format!(
+        "{RUN_REAL_ON_FILES}\n\
+         case \"$*\" in *'--emit stdout'*) echo 'shim refuses this input' >&2; exit 1;; esac"
+    );
+
+    let Some(shim) = scripted_rustfmt(bin.path(), "nightly", &script) else {
+        return;
+    };
+
+    fs::write(
+        &target,
+        format!(
+            "pub fn  f( ){{}}\npub const S: &str = \"{}\";\n",
+            "x".repeat(100 * 1024)
+        ),
+    )
+    .unwrap();
+
+    let (code, report) = json_run(&shim, &root, &["--toolchain", "auto"]);
+    let errors = report["errors"].to_string();
+
+    assert_eq!(code, Some(2), "{report}");
+    assert!(errors.contains("shim refuses this input"), "{errors}");
+    assert!(!errors.contains("Broken pipe"), "{errors}");
+    assert!(
+        fs::read_to_string(&target)
+            .unwrap()
+            .starts_with("pub fn f() {}\n")
+    );
+}
+
+#[cfg(unix)]
+const SILENT_ON_FILES: &str = "case \"$*\" in *'--emit stdout'*) exit 0;; esac";
+
+#[cfg(unix)]
+#[test]
+fn a_file_rustfmt_returns_no_text_for_is_warned_about_and_left_alone() {
+    needs_nightly!();
+
+    let bin = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    let silent = root.join("silent.rs");
+
+    let Some(shim) = scripted_rustfmt(bin.path(), "nightly", SILENT_ON_FILES) else {
+        return;
+    };
+
+    fs::write(&silent, "fn  a( ){}\n").unwrap();
+
+    let (code, report) = json_run(&shim, &root, &["--toolchain", "auto"]);
+
+    assert_eq!(code, Some(0), "{report}");
+    assert!(warning_mentions(&report, "silent.rs"), "{report}");
+    assert!(warning_mentions(&report, "returned no text"), "{report}");
+    assert_eq!(fs::read_to_string(&silent).unwrap(), "fn  a( ){}\n");
+
+    let (again, second) = json_run(&shim, &root, &["--toolchain", "auto"]);
+
+    assert_eq!(again, Some(0), "{second}");
+    assert!(warning_mentions(&second, "silent.rs"), "{second}");
+}
+
+#[cfg(unix)]
+#[test]
+fn under_check_a_file_rustfmt_returns_no_text_for_warns_without_failing() {
+    needs_stable!();
+
+    let bin = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    let silent = root.join("silent.rs");
+
+    let Some(shim) = scripted_rustfmt(bin.path(), "stable", SILENT_ON_FILES) else {
+        return;
+    };
+
+    fs::write(&silent, "fn  a( ){}\n").unwrap();
+
+    let (code, report) = json_run(&shim, &root, &["--toolchain", "auto", "--check"]);
+
+    assert_eq!(code, Some(0), "{report}");
+    assert!(warning_mentions(&report, "silent.rs"), "{report}");
+}
+
+#[cfg(unix)]
+const OSCILLATING_AFTER_THE_FIRST_PASS: &str = "case \"$*\" in *'--emit stdout'*)\n\
+     for arg in \"$@\"; do case \"$arg\" in *.rs) exec \"$real\" \"$@\";; esac; done\n\
+     sed -e 's/fn a(/fn TMP(/' -e 's/fn b(/fn a(/' -e 's/fn TMP(/fn b(/'; exit 0;;\n\
+     esac";
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_never_settles_is_written_and_reported_in_the_envelope() {
+    needs_nightly!();
+
+    let bin = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    let flipping = root.join("flipping.rs");
+
+    let Some(shim) = scripted_rustfmt(bin.path(), "nightly", OSCILLATING_AFTER_THE_FIRST_PASS)
+    else {
+        return;
+    };
+
+    fs::write(&flipping, "fn  a( ){}\n").unwrap();
+
+    let (code, report) = json_run(&shim, &root, &["--toolchain", "auto"]);
+
+    assert_eq!(code, Some(0), "{report}");
+    assert!(warning_mentions(&report, "did not settle"), "{report}");
+    assert!(warning_mentions(&report, "flipping.rs"), "{report}");
+    assert_eq!(fs::read_to_string(&flipping).unwrap(), "fn a() {}\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn quiet_does_not_hide_a_file_that_never_settled() {
+    needs_nightly!();
+
+    let bin = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+
+    let Some(shim) = scripted_rustfmt(bin.path(), "nightly", OSCILLATING_AFTER_THE_FIRST_PASS)
+    else {
+        return;
+    };
+
+    fs::write(root.join("flipping.rs"), "fn  a( ){}\n").unwrap();
+
+    formatter()
+        .current_dir(&root)
+        .env("RUSTFMT", &shim)
+        .args(["--toolchain", "auto", "--quiet"])
+        .arg(&root)
+        .assert()
+        .success()
+        .stderr(predicates::str::contains("did not settle"));
+}
+
+#[test]
+fn a_rust_file_that_is_not_utf8_is_an_error_under_check_in_json_and_text() {
+    needs_nightly!();
+
+    let project = tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    let broken = root.join("broken.rs");
+
+    fs::write(&broken, [b'f', b'n', b' ', 0xff, 0xfe, b'\n']).unwrap();
+    fs::write(root.join("fine.rs"), "fn a() {}\n").unwrap();
+
+    let output = formatter()
+        .args(["--check", "--message-format", "json"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+
+    assert_eq!(output.status.code(), Some(2), "{report}");
+    assert_eq!(report["exit_code"], 2);
+    assert!(
+        report["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|error| error["path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with("broken.rs"))),
+        "{report}"
+    );
+
+    formatter()
+        .arg("--check")
+        .arg(&root)
+        .assert()
+        .failure()
+        .code(2)
+        .stderr(predicates::str::contains("broken.rs"));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_rust_file_is_an_error_under_check_in_json() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct Restore(PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o644));
+        }
+    }
+
+    needs_nightly!();
+
+    let project = tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    let locked = root.join("locked.rs");
+
+    fs::write(&locked, "fn a() {}\n").unwrap();
+    fs::write(root.join("fine.rs"), "fn b() {}\n").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let _guard = Restore(locked.clone());
+
+    if fs::read(&locked).is_ok() {
+        eprintln!("SKIP: file permissions are not enforced for this user");
+        return;
+    }
+
+    let output = formatter()
+        .args(["--check", "--message-format", "json"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+
+    assert_eq!(output.status.code(), Some(2), "{report}");
+    assert!(
+        report["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|error| error["path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with("locked.rs"))),
+        "{report}"
+    );
+}

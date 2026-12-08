@@ -29,6 +29,9 @@ paths:
   and `exit_code` are always present. `--print-settings` prints its own `{settings, sources}` object
   instead of an envelope. Only clap's own parse errors stay plain text on stderr.
 - Warnings (TOML 1.1 syntax, version skips, walk notes) never change the exit code.
+- `FormatResult.alerts` are warnings `--quiet` does not hide (a file rustfmt never settled on, which
+  the next `--check` will flag). `report_run` prints them whatever `quiet` says and appends them to
+  the JSON `warnings`.
 - `--stdin` is the editor contract (`docs/editors.md`): buffer in, formatted buffer out, exit `0`.
   `--stdin-filepath` picks the language by extension and the edition from the owning `Cargo.toml`;
   without it the buffer is Rust, located at the working directory. BOM and CRLF survive the round

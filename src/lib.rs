@@ -257,7 +257,8 @@ pub(crate) fn report_run(
     quiet_when_unchanged: bool,
 ) -> Result<i32> {
     if options.message_format == MessageFormat::Json {
-        let mut envelope = Report::from_result(run_mode(options), result, warnings);
+        let announced: Vec<String> = warnings.iter().chain(&result.alerts).cloned().collect();
+        let mut envelope = Report::from_result(run_mode(options), result, &announced);
 
         if let Some(preview) = &result.preview {
             envelope.files = vec![ReportFile {
@@ -275,6 +276,9 @@ pub(crate) fn report_run(
         for warning in &result.warnings {
             emitted(streams.note_line(warning))?;
         }
+    }
+    for alert in &result.alerts {
+        emitted(streams.note_line(alert))?;
     }
 
     // Nothing was selected, so there is no target to name in a summary. A

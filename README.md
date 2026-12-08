@@ -375,7 +375,9 @@ rust-formatter --color never
 
 Silence the commentary. `-q` suppresses the summary, warnings and verbose
 output on stderr; it never changes what is formatted or checked, and it does not
-suppress the product on stdout, so `--check` still prints its diff:
+suppress the product on stdout, so `--check` still prints its diff. The one
+warning it leaves is a file rustfmt never settled on (see
+[How files are written](#how-files-are-written)):
 
 ```bash
 rust-formatter -q
@@ -1095,6 +1097,18 @@ carried over (and if they cannot be, the file is left alone with a
 `permissions-not-kept` error), but its owner, group, ACLs and extended
 attributes become those of a new file created by the user running the
 formatter.
+
+A write run formats a file up to three times, until rustfmt returns what it was
+given. A file that still changes on the third pass is written as the third pass
+left it and named in a warning, `rustfmt did not settle after 3 passes`, which
+`-q` does not hide and `--message-format json` lists under `warnings`; the next
+`--check` will flag it. A file rustfmt returned no text for is left alone and
+named in a warning (`rustfmt returned no text for ...`), and does not fail the
+run.
+
+A rustfmt that never returns is waited for: there is no timeout, so a hung
+rustfmt holds its worker until it exits, and `--fail-fast` cannot cancel a
+process that has already started.
 
 ### Custom Options & Pass-through
 

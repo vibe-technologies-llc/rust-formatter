@@ -718,6 +718,7 @@ mod tests {
                 .collect(),
             file_errors: Vec::new(),
             warnings: Vec::new(),
+            alerts: Vec::new(),
             versions: Vec::new(),
             preview: None,
         }
