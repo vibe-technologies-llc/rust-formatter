@@ -1,2 +1,6 @@
 /target
 /corpus-failures
+/packaging/arch/pkg/
+/packaging/arch/src/
+/packaging/arch/rust-formatter/
+/packaging/arch/*.pkg.tar*
