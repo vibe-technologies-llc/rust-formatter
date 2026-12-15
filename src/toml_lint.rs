@@ -62,6 +62,7 @@ impl Scan<'_> {
 
     fn table(&mut self, table: &Table) {
         self.header(table.span());
+
         for (name, item) in table {
             if let Some((key, _)) = table.get_key_value(name) {
                 self.key(key);
@@ -69,11 +70,13 @@ impl Scan<'_> {
             match item {
                 Item::Value(value) => self.value(value),
                 Item::Table(child) => self.table(child),
+
                 Item::ArrayOfTables(children) => {
                     for child in children {
                         self.table(child);
                     }
                 }
+
                 Item::None => {}
             }
         }
@@ -82,16 +85,19 @@ impl Scan<'_> {
     fn value(&mut self, value: &Value) {
         match value {
             Value::String(string) => self.escapes(string.span()),
+
             Value::Datetime(datetime) => {
                 if matches!(datetime.value().time, Some(time) if time.second.is_none()) {
                     self.at(datetime.span(), TIME_WITHOUT_SECONDS);
                 }
             }
+
             Value::Array(array) => {
                 for element in array {
                     self.value(element);
                 }
             }
+
             Value::InlineTable(table) => self.inline_table(table),
             Value::Integer(_) | Value::Float(_) | Value::Boolean(_) => {}
         }
@@ -101,13 +107,16 @@ impl Scan<'_> {
         if table.trailing_comma() {
             self.at(table.span(), INLINE_TRAILING_COMMA);
         }
+
         if self.inline_spans_lines(table) {
             self.at(table.span(), INLINE_ACROSS_LINES);
         }
+
         for (name, value) in table {
             if let Some(key) = table.key(name) {
                 self.key(key);
             }
+
             self.value(value);
         }
     }
@@ -153,26 +162,34 @@ impl Scan<'_> {
 
         let bytes = repr.as_bytes();
         let mut index = 0;
+
         while index < bytes.len() {
             match bytes[index] {
                 b'\'' => {
                     index += 1;
+
                     while index < bytes.len() && bytes[index] != b'\'' {
                         index += 1;
                     }
+
                     index += 1;
                 }
+
                 b'"' => {
                     index += 1;
+
                     while index < bytes.len() && bytes[index] != b'"' {
                         if bytes[index] == b'\\' {
                             self.escape(span.start, bytes, index);
                             index += 1;
                         }
+
                         index += 1;
                     }
+
                     index += 1;
                 }
+
                 _ => index += 1,
             }
         }
@@ -192,6 +209,7 @@ impl Scan<'_> {
 
         let bytes = repr.as_bytes();
         let mut index = 0;
+
         while index < bytes.len() {
             if bytes[index] != b'\\' {
                 index += 1;

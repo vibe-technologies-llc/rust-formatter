@@ -44,9 +44,11 @@ impl fmt::Display for Unpinnable {
             Self::Range => "a multi-comparator range already names its bounds",
             Self::Inequality => "a `<`/`>` comparator already names its bound",
             Self::BareWildcard => "`*` has no major version to complete",
+
             Self::WholeZeroMajor => {
                 "a `0` with no minor admits every 0.x release, which no single x.y.z comparator can express"
             }
+
             Self::Prerelease => "the requirement names a pre-release",
         };
         f.write_str(text)
@@ -157,11 +159,13 @@ impl Requirement {
         match self.operator {
             Operator::Wildcard if self.names_minor => Operator::Tilde.as_str(),
             Operator::Tilde if !self.names_minor => Operator::Caret.as_str(),
+
             Operator::Implicit | Operator::Caret
                 if self.caret_bounds_minor && stays_in_zero_zero =>
             {
                 Operator::Tilde.as_str()
             }
+
             other => other.as_str(),
         }
     }

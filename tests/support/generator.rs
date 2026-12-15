@@ -176,9 +176,11 @@ impl GenKey {
     pub fn render(&self) -> String {
         match self.style {
             KeyStyle::Bare if is_bare_key(&self.logical) => self.logical.clone(),
+
             KeyStyle::Literal if can_be_literal(&self.logical) => {
                 format!("'{}'", self.logical)
             }
+
             _ => render_basic_string(&self.logical),
         }
     }
@@ -332,11 +334,13 @@ impl Layout<'_> {
     fn close(&self, out: &mut String, has_items: bool, bracket: char) {
         if self.multiline {
             push_own_line(out, &self.pad(), self.tail);
+
             if has_items || self.tail.is_some() {
                 out.push('\n');
                 out.push_str(&INDENT.repeat(self.depth));
             }
         }
+
         out.push(bracket);
     }
 }
@@ -360,13 +364,16 @@ fn push_separator(out: &mut String, layout: Layout<'_>, comma: bool, notes: &Not
         && let Some(comment) = &notes.after_value
     {
         push_comment(out, comment);
+
         if comma {
             out.push('\n');
             out.push_str(&layout.pad());
         }
     }
+
     if comma {
         out.push(',');
+
         if layout.multiline
             && let Some(comment) = &notes.after_comma
         {
@@ -390,9 +397,11 @@ fn push_array(out: &mut String, items: &[GenValue], layout: Layout<'_>, notes: &
         } else if index > 0 {
             out.push(' ');
         }
+
         item.push(out, layout.depth + 1);
         push_separator(out, layout, layout.comma_after(index, items.len()), note);
     }
+
     layout.close(out, !items.is_empty(), ']');
 }
 
@@ -414,16 +423,20 @@ fn push_inline(out: &mut String, entries: &[InlineEntry], layout: Layout<'_>) {
         } else {
             out.push(' ');
         }
+
         out.push_str(&render_path(&entry.path, &KeyPad::default()));
         out.push_str(" =");
+
         match (&entry.after_eq, layout.multiline) {
             (Some(comment), true) => {
                 push_comment(out, comment);
                 out.push('\n');
                 out.push_str(&pad);
             }
+
             _ => out.push(' '),
         }
+
         entry.value.push(out, layout.depth + 1);
         push_separator(
             out,
@@ -453,11 +466,13 @@ impl Lead {
         for _ in 0..self.blanks {
             out.push('\n');
         }
+
         for comment in &self.comments {
             out.push('#');
             out.push_str(comment);
             out.push('\n');
         }
+
         if !self.comments.is_empty() {
             for _ in 0..self.detached_by {
                 out.push('\n');
@@ -516,6 +531,7 @@ impl GenDoc {
             item.lead.render(&mut out);
             match &item.body {
                 Body::Pair(pair) => render_pair(pair, &mut out),
+
                 Body::Table {
                     header,
                     pad,
@@ -531,7 +547,9 @@ impl GenDoc {
                     } else {
                         let _ = write!(out, "[{open}{path}{close}]");
                     }
+
                     push_trailing(trailing.as_ref(), &mut out);
+
                     for pair in pairs {
                         pair.lead.render(&mut out);
                         render_pair(pair, &mut out);
@@ -539,7 +557,9 @@ impl GenDoc {
                 }
             }
         }
+
         self.trailer.render(&mut out);
+
         if !self.final_newline {
             while out.ends_with('\n') {
                 out.pop();
@@ -554,6 +574,7 @@ impl GenDoc {
         for item in &self.items {
             match &item.body {
                 Body::Pair(pair) => value_shapes(&pair.value, &mut shapes),
+
                 Body::Table { header, pairs, .. } => {
                     let cargo = is_cargo_header(header);
                     let deps = is_dependency_header(header);
@@ -561,10 +582,12 @@ impl GenDoc {
                     if cargo {
                         shapes.insert(Shape::CargoTableName);
                     }
+
                     for pair in pairs {
                         if deps && is_cargo_conventions_candidate(pair) {
                             shapes.insert(Shape::CargoConventionsCandidate);
                         }
+
                         value_shapes(&pair.value, &mut shapes);
                     }
                 }
@@ -615,9 +638,11 @@ fn note_shapes(notes: &Notes, value: &GenValue, shapes: &mut BTreeSet<Shape>) {
     if notes.after_value.is_some() {
         shapes.insert(Shape::CommentAfterValue);
     }
+
     if notes.after_comma.is_some() {
         shapes.insert(Shape::CommentAfterComma);
     }
+
     if notes.follows_value() && value.is_container() {
         shapes.insert(Shape::CommentAfterNestedClose);
     }
@@ -631,28 +656,34 @@ fn value_shapes(value: &GenValue, shapes: &mut BTreeSet<Shape>) {
             if tail.is_some() {
                 shapes.insert(Shape::CommentBeforeClose);
             }
+
             for (item, notes) in items.iter().zip(notes) {
                 note_shapes(notes, item, shapes);
                 value_shapes(item, shapes);
             }
         }
+
         GenValue::Inline { entries, tail, .. } => {
             if tail.is_some() {
                 shapes.insert(Shape::CommentBeforeClose);
             }
+
             if let [entry] = entries.as_slice()
                 && (entry.notes.any() || entry.after_eq.is_some() || tail.is_some())
             {
                 shapes.insert(Shape::SingleKeyInlineWithComment);
             }
+
             for entry in entries {
                 if entry.path.len() > 1 {
                     shapes.insert(Shape::DottedKeyInBraces);
                 }
+
                 note_shapes(&entry.notes, &entry.value, shapes);
                 value_shapes(&entry.value, shapes);
             }
         }
+
         _ => {}
     }
 }
@@ -696,6 +727,7 @@ fn push_trailing(trailing: Option<&String>, out: &mut String) {
     if let Some(comment) = trailing {
         push_comment(out, comment);
     }
+
     out.push('\n');
 }
 
@@ -708,6 +740,7 @@ fn render_path(path: &[GenKey], pad: &KeyPad) -> String {
             out.push('.');
             out.push_str(&pad.after_dot);
         }
+
         out.push_str(&key.render());
     }
     out
@@ -727,9 +760,11 @@ fn can_be_literal(text: &str) -> bool {
 fn render_string(text: &str, style: StrStyle) -> String {
     match style {
         StrStyle::Literal if can_be_literal(text) => format!("'{text}'"),
+
         StrStyle::MlLiteral if can_be_literal(text) && !text.ends_with('\'') => {
             format!("'''\n{text}'''")
         }
+
         StrStyle::MlBasic => format!(
             "\"\"\"\n{}\"\"\"",
             text.replace('\\', "\\\\").replace('"', "\\\"")
@@ -741,6 +776,7 @@ fn render_string(text: &str, style: StrStyle) -> String {
 fn render_int(value: i64, style: IntStyle) -> String {
     match style {
         IntStyle::Plus if value >= 0 => format!("+{value}"),
+
         IntStyle::Underscore => {
             let digits = value.unsigned_abs().to_string();
             let grouped: Vec<String> = digits
@@ -751,6 +787,7 @@ fn render_int(value: i64, style: IntStyle) -> String {
                 .collect();
             format!("{}{}", if value < 0 { "-" } else { "" }, grouped.join("_"))
         }
+
         IntStyle::Hex if value >= 0 => format!("0x{value:X}"),
         IntStyle::Oct if value >= 0 => format!("0o{value:o}"),
         IntStyle::Bin if value >= 0 => format!("0b{value:b}"),
@@ -762,6 +799,7 @@ fn render_basic_string(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
 
     out.push('"');
+
     for ch in text.chars() {
         match ch {
             '"' => out.push_str("\\\""),
@@ -769,12 +807,15 @@ fn render_basic_string(text: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+
             c if (c as u32) < 0x20 || c as u32 == 0x7f => {
                 let _ = write!(out, "\\u{:04X}", c as u32);
             }
+
             c => out.push(c),
         }
     }
+
     out.push('"');
     out
 }
@@ -783,6 +824,7 @@ fn render_float(value: f64) -> String {
     if value.is_nan() {
         return "nan".to_owned();
     }
+
     if value.is_infinite() {
         return if value < 0.0 { "-inf" } else { "inf" }.to_owned();
     }
@@ -820,14 +862,17 @@ impl Namespace {
 
         for segment in parents {
             node = node.children.entry(segment.logical.clone()).or_default();
+
             match node.claim {
                 Some(Claim::Value | Claim::ArrayOfTables) => return false,
                 Some(Claim::Table) if header && node.dotted => return false,
                 _ => {}
             }
+
             if header && node.dotted {
                 return false;
             }
+
             if node.claim.is_none() {
                 node.claim = Some(Claim::Table);
                 node.dotted = !header;
@@ -839,13 +884,16 @@ impl Namespace {
 
         match kind {
             Claim::Value | Claim::Table if !vacant => return false,
+
             Claim::ArrayOfTables
                 if !(vacant || (node.claim == Some(Claim::ArrayOfTables) && !node.dotted)) =>
             {
                 return false;
             }
+
             _ => {}
         }
+
         node.claim = Some(kind);
         true
     }
@@ -867,6 +915,7 @@ fn sanitize_pairs(pairs: Vec<Pair>, namespace: &mut Namespace, prefix: &[GenKey]
         let mut full = prefix.to_vec();
 
         full.extend(pair.path.iter().cloned());
+
         if namespace.claim(&full, Claim::Value) {
             pair.value = sanitize_value(pair.value);
             kept.push(pair);
@@ -887,6 +936,7 @@ fn sanitize_value(value: GenValue) -> GenValue {
             let items: Vec<GenValue> = items.into_iter().map(sanitize_value).collect();
 
             notes.resize(items.len(), Notes::NONE);
+
             if !multiline {
                 notes.fill(Notes::NONE);
             }
@@ -898,6 +948,7 @@ fn sanitize_value(value: GenValue) -> GenValue {
                 tail: tail.filter(|_| multiline),
             }
         }
+
         GenValue::Inline {
             entries,
             multiline,
@@ -925,6 +976,7 @@ fn sanitize_value(value: GenValue) -> GenValue {
                 tail: tail.filter(|_| multiline),
             }
         }
+
         other => other,
     }
 }
@@ -951,6 +1003,7 @@ fn sanitize(doc: GenDoc) -> GenDoc {
                     });
                 }
             }
+
             Body::Table {
                 header,
                 pad,
@@ -1245,13 +1298,17 @@ fn arb_string_array(pool: &'static [&'static str]) -> impl Strategy<Value = GenV
 fn arb_field_value(field: &str) -> BoxedStrategy<GenValue> {
     match field {
         "version" => arb_plain_string(VERSION_POOL).boxed(),
+
         "features" | "keywords" | "categories" | "authors" | "required-features" => {
             arb_string_array(FEATURE_POOL).boxed()
         }
+
         "members" | "exclude" | "default-members" => arb_string_array(CRATE_POOL).boxed(),
+
         "optional" | "default-features" | "workspace" | "test" => {
             any::<bool>().prop_map(GenValue::Bool).boxed()
         }
+
         _ => arb_plain_string(CRATE_POOL).boxed(),
     }
 }

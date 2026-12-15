@@ -78,10 +78,13 @@ fn report(failures: &[Failure]) {
             .entry((failure.profile.as_str(), failure.kind))
             .or_default() += 1;
     }
+
     eprintln!("\n{} failing files:", failures.len());
+
     for ((profile, kind), count) in &by_kind {
         eprintln!("  {count:>5}  [{profile}] {kind}");
     }
+
     for failure in failures.iter().take(20) {
         eprintln!(
             "\n=== {} [{}] ===\n{}\n{}",
@@ -91,6 +94,7 @@ fn report(failures: &[Failure]) {
             failure.detail
         );
     }
+
     if failures.len() > 20 {
         eprintln!("\n... and {} more", failures.len() - 20);
     }
@@ -102,9 +106,11 @@ fn report(failures: &[Failure]) {
             Ok(path) => {
                 written.insert(path);
             }
+
             Err(err) => eprintln!("could not record {}: {err}", failure.path.display()),
         }
     }
+
     if !written.is_empty() {
         eprintln!(
             "\n{} inputs written to {}\npromote the interesting ones into tests/fixtures/ so they \
@@ -155,6 +161,7 @@ fn committed_fixtures_are_idempotent_and_lossless() {
         .filter_map(|path| check_all(path, &profiles))
         .flatten()
         .collect();
+
     if !failures.is_empty() {
         report(&failures);
         panic!("{} fixtures failed", failures.len());
@@ -192,6 +199,7 @@ fn committed_fixtures_match_their_goldens() {
             if let Some(detail) = golden::check(&expected, formatted.as_bytes()) {
                 failures.push(format!("{} [{}]\n{detail}", path.display(), profile.name));
             }
+
             produced.insert(expected);
         }
     }
@@ -200,11 +208,13 @@ fn committed_fixtures_match_their_goldens() {
         for failure in &failures {
             eprintln!("\n{failure}");
         }
+
         panic!(
             "{} goldens differ; rerun with UPDATE_EXPECT=1 to accept",
             failures.len()
         );
     }
+
     golden::assert_no_orphans(&root, &produced);
 }
 
@@ -230,6 +240,7 @@ fn registry_corpus_is_idempotent_and_lossless() {
         .into_iter()
         .flatten()
         .collect();
+
     if !failures.is_empty() {
         report(&failures);
         panic!("{} corpus files failed", failures.len());
@@ -468,6 +479,7 @@ mod the_oracles_can_fail {
                 parse_tree(after).unwrap(),
                 "the value tree was expected to canonicalise {before:?}"
             );
+
             for movement in [Movement::NONE, KEYS_MOVED, ARRAYS_MOVED] {
                 assert_ne!(
                     movement.spelling_view(&parse_spellings(before).unwrap()),

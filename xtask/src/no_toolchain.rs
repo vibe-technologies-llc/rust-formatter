@@ -32,6 +32,7 @@ pub fn run() -> Result<ExitCode> {
 
     tests.sort_unstable();
     tests.dedup();
+
     if tests.is_empty() {
         return Err(Error::NoTestBinaries);
     }
@@ -88,6 +89,7 @@ pub fn run() -> Result<ExitCode> {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+
         for line in report
             .lines()
             .skip_while(|line| *line != FAILURES_HEADING)
@@ -101,6 +103,7 @@ pub fn run() -> Result<ExitCode> {
         eprintln!("\nGATE INCOMPLETE ({} binaries)", tests.len());
         return Ok(ExitCode::FAILURE);
     }
+
     println!(
         "\nevery one of {} test binaries skips without a toolchain",
         tests.len()

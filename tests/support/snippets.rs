@@ -90,18 +90,23 @@ pub fn format(snippet: &Snippet, preset: &str, cache_dir: &Path) -> Result<Strin
         .args(["--stdin", "--stdin-filepath"])
         .arg(snippet.stdin_name())
         .args(["--preset", preset]);
+
     if let Some(config) = &snippet.config {
         cmd.args(["--config", config]);
     }
+
     if let Some(edition) = &snippet.edition {
         cmd.args(["--edition", edition]);
     }
+
     if let Some(style_edition) = &snippet.style_edition {
         cmd.args(["--style-edition", style_edition]);
     }
+
     for range in &snippet.ranges {
         cmd.args(["--range", range]);
     }
+
     cmd.write_stdin(snippet.source.as_str());
 
     let output = cmd
@@ -167,6 +172,7 @@ fn parse_text(path: PathBuf, stem: String, text: &str) -> Result<Snippet, String
         match key {
             "presets" => {
                 presets = split_csv(value);
+
                 for name in &presets {
                     if !RUST_PRESETS.contains(&name.as_str()) {
                         return Err(err(format!(
@@ -176,11 +182,13 @@ fn parse_text(path: PathBuf, stem: String, text: &str) -> Result<Snippet, String
                     }
                 }
             }
+
             "config" => config = Some(value.to_owned()),
             "edition" => edition = Some(value.to_owned()),
             "style-edition" => style_edition = Some(value.to_owned()),
             "range" => ranges.extend(split_csv(value)),
             "stdin-filepath" => stdin_filepath = Some(value.to_owned()),
+
             "assert" => {
                 for token in split_csv(value) {
                     match token.as_str() {
@@ -190,6 +198,7 @@ fn parse_text(path: PathBuf, stem: String, text: &str) -> Result<Snippet, String
                         "no-skip-intact" => skip_intact = false,
                         "fixed-point" => fixed_point = true,
                         "no-fixed-point" => fixed_point = false,
+
                         other => {
                             return Err(err(format!(
                                 "unknown @assert `{other}`; known: comments-kept, no-comments-kept, skip-intact, no-skip-intact, fixed-point, no-fixed-point"
@@ -198,6 +207,7 @@ fn parse_text(path: PathBuf, stem: String, text: &str) -> Result<Snippet, String
                     }
                 }
             }
+
             _ => unreachable!("key filtered by KNOWN_KEYS"),
         }
     }
@@ -233,12 +243,14 @@ fn split_directives(text: &str) -> (Vec<(usize, String)>, String) {
                 let line = rest[..at].trim_end_matches('\r');
                 (line, Some(&rest[at + 1..]))
             }
+
             None => (rest.trim_end_matches('\r'), None),
         };
 
         if !line.trim().starts_with("// @") {
             break;
         }
+
         line_no += 1;
         directives.push((line_no, line.trim().to_owned()));
         if let Some(after) = after {

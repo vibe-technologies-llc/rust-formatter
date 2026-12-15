@@ -44,6 +44,7 @@ impl Drift {
             Self::WorkingTree if check => "checked the working tree",
             Self::WorkingTree => "formatted the working tree",
             Self::CheckIndex => "checked the staged content",
+
             Self::FormatIndex => {
                 "formatted the staged content in the index and left the working tree alone"
             }
@@ -118,8 +119,10 @@ impl Staged {
     pub(crate) fn settle(self, options: &FormatterOptions, result: &mut FormatResult) {
         for path in &self.files {
             result.files += 1;
+
             if let Err(err) = self.settle_one(path, options, result) {
                 result.file_errors.push(err);
+
                 if options.fail_fast {
                     break;
                 }

@@ -2,13 +2,13 @@ use std::{collections::BTreeSet, ops::Range};
 
 use proc_macro2::{LineColumn, Span, TokenStream, TokenTree};
 use syn::{
-    Block, Expr, Item, Local, Pat, Stmt,
+    Arm, Block, Expr, ExprIf, ExprMatch, Item, Local, Pat, Stmt,
     spanned::Spanned,
     visit::{self, Visit},
 };
 
 use super::{
-    skip::{contains_skip, guarded, skipped},
+    skip::{arm_contains_skip, contains_skip, guarded, skipped},
     text::{line_starts, token_ranges},
 };
 
@@ -71,7 +71,9 @@ fn rewrite(text: &str, edits: &Edits) -> String {
         if edits.removed.contains(&number) {
             continue;
         }
+
         out.push_str(line);
+
         if edits.blank_after.contains(&number) && line.ends_with('\n') {
             out.push('\n');
         }
@@ -95,6 +97,7 @@ fn surplus_blank_lines(
         let number = index + 1;
         if is_blank && !protected.iter().any(|lines| lines.contains(&number)) {
             run += 1;
+
             if run > max_blank_lines {
                 surplus.insert(number);
             }
@@ -167,6 +170,7 @@ impl Gaps<'_> {
             {
                 self.next += 1;
             }
+
             if let Some(range) = self.ranges.get(self.next)
                 && range.start <= self.pos
             {
@@ -199,6 +203,7 @@ enum Kind {
     Assertion,
     Item,
     Statement,
+    Control,
     Tail,
     Opaque,
 }
@@ -225,6 +230,16 @@ impl<'ast> Visit<'ast> for Planner<'_> {
         visit::visit_block(self, block);
     }
 
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        if let Expr::Match(node) = expr
+            && !skipped(&node.attrs)
+        {
+            self.plan_arms(node);
+        }
+
+        visit::visit_expr(self, expr);
+    }
+
     fn visit_stmt(&mut self, stmt: &'ast Stmt) {
         if contains_skip(stmt) {
             self.protect(stmt.span());
@@ -247,11 +262,13 @@ impl<'ast> Planner<'_> {
             .enumerate()
             .map(|(index, stmt)| {
                 let span = stmt.span();
+                let (start, end) = (span.start(), span.end());
+
                 Placed {
                     stmt,
-                    kind: kind_of(stmt, index + 1 == count),
-                    start: span.start(),
-                    end: span.end(),
+                    kind: kind_of(stmt, index + 1 == count, start.line != end.line),
+                    start,
+                    end,
                     skipped: contains_skip(stmt),
                 }
             })
@@ -262,6 +279,7 @@ impl<'ast> Planner<'_> {
         }
 
         let mut paragraph = BTreeSet::new();
+
         for pair in placed.windows(2) {
             let [above, below] = pair else {
                 continue;
@@ -273,10 +291,11 @@ impl<'ast> Planner<'_> {
                 paragraph.clear();
             }
 
-            if !self.adjacent(above, below) {
+            if above.skipped || below.skipped || !self.adjacent(above.end, below.start) {
                 paragraph.clear();
                 continue;
             }
+
             if separates(above, below, &paragraph) {
                 self.breaks.insert(above.end.line);
                 paragraph.clear();
@@ -284,42 +303,72 @@ impl<'ast> Planner<'_> {
         }
     }
 
-    fn adjacent(&self, above: &Placed<'_>, below: &Placed<'_>) -> bool {
-        if above.skipped || below.skipped || below.start.line != above.end.line + 1 {
+    fn plan_arms(&mut self, node: &ExprMatch) {
+        for pair in node.arms.windows(2) {
+            let [above, below] = pair else {
+                continue;
+            };
+
+            if arm_contains_skip(above) || arm_contains_skip(below) {
+                continue;
+            }
+
+            let (above_end, below_start) = (above.span().end(), below.span().start());
+            let spaced = block_arm(above) || block_arm(below);
+
+            if spaced && self.adjacent(above_end, below_start) {
+                self.breaks.insert(above_end.line);
+            }
+        }
+    }
+
+    fn adjacent(&self, above_end: LineColumn, below_start: LineColumn) -> bool {
+        if below_start.line != above_end.line + 1 {
             return false;
         }
 
         let (Some(above_line), Some(below_line)) = (
-            self.lines.get(above.end.line - 1),
-            self.lines.get(below.start.line - 1),
+            self.lines.get(above_end.line - 1),
+            self.lines.get(below_start.line - 1),
         ) else {
             return false;
         };
 
-        let trailing: String = above_line.chars().skip(above.end.column).collect();
+        let trailing: String = above_line.chars().skip(above_end.column).collect();
         let trailing = trailing.trim();
         let leading_clear = below_line
             .chars()
-            .take(below.start.column)
+            .take(below_start.column)
             .all(char::is_whitespace);
+
         leading_clear && (trailing.is_empty() || trailing.starts_with("//"))
     }
+}
+
+fn block_arm(arm: &Arm) -> bool {
+    let body = &*arm.body;
+    let span = body.span();
+
+    matches!(body, Expr::Block(_) | Expr::Unsafe(_)) && span.start().line != span.end().line
 }
 
 fn separates(above: &Placed<'_>, below: &Placed<'_>, paragraph: &BTreeSet<String>) -> bool {
     match (above.kind, below.kind) {
         (Kind::Opaque, _) | (_, Kind::Opaque | Kind::Tail) => false,
+        (Kind::Control, _) | (_, Kind::Control) => true,
+
         (Kind::Binding, Kind::Binding) => {
             let reads = initializer_reads(below.stmt);
             let subject = mutable_subject(above.stmt).is_some_and(|name| reads.contains(&name));
             let combined = reads.intersection(paragraph).count() >= 2;
             subject || combined
         }
+
         (left, right) => left != right,
     }
 }
 
-fn kind_of(stmt: &Stmt, last: bool) -> Kind {
+fn kind_of(stmt: &Stmt, last: bool, multi_line: bool) -> Kind {
     match stmt {
         Stmt::Local(_) => Kind::Binding,
         Stmt::Macro(stmt) => macro_kind(&stmt.mac),
@@ -327,10 +376,36 @@ fn kind_of(stmt: &Stmt, last: bool) -> Kind {
         Stmt::Item(Item::Macro(item)) => macro_kind(&item.mac),
         Stmt::Item(Item::Verbatim(_)) | Stmt::Expr(Expr::Verbatim(_), _) => Kind::Opaque,
         Stmt::Item(_) => Kind::Item,
-        Stmt::Expr(_, None) if last => Kind::Tail,
+        Stmt::Expr(expr, None) if last && yields_value(expr) => Kind::Tail,
         Stmt::Expr(Expr::Macro(expr), _) => macro_kind(&expr.mac),
+        Stmt::Expr(expr, _) if multi_line && block_like(expr) => Kind::Control,
         Stmt::Expr(..) => Kind::Statement,
     }
+}
+
+fn yields_value(expr: &Expr) -> bool {
+    !matches!(
+        expr,
+        Expr::ForLoop(_)
+            | Expr::While(_)
+            | Expr::If(ExprIf {
+                else_branch: None,
+                ..
+            })
+    )
+}
+
+fn block_like(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::ForLoop(_)
+            | Expr::While(_)
+            | Expr::Loop(_)
+            | Expr::If(_)
+            | Expr::Match(_)
+            | Expr::Block(_)
+            | Expr::Unsafe(_)
+    )
 }
 
 fn macro_kind(mac: &syn::Macro) -> Kind {
@@ -403,6 +478,7 @@ impl<'ast> Visit<'ast> for Names {
         {
             self.read.insert(ident.to_string());
         }
+
         visit::visit_expr_path(self, node);
     }
 
@@ -418,14 +494,17 @@ impl<'ast> Visit<'ast> for Names {
 
 fn macro_reads(tokens: TokenStream, read: &mut BTreeSet<String>) {
     let mut after_dot = false;
+
     for tree in tokens {
         match &tree {
             TokenTree::Ident(ident) if !after_dot => {
                 read.insert(ident.to_string());
             }
+
             TokenTree::Group(group) => macro_reads(group.stream(), read),
             TokenTree::Ident(_) | TokenTree::Punct(_) | TokenTree::Literal(_) => {}
         }
+
         after_dot = matches!(&tree, TokenTree::Punct(punct) if punct.as_char() == '.');
     }
 }
@@ -485,11 +564,103 @@ mod tests {
 
     #[test]
     fn statements_of_one_kind_stay_together() {
-        assert_untouched(
-            "fn f() {\n    a();\n    b.c();\n    if d {\n        e();\n    }\n    x = 1;\n}\n",
-        );
+        assert_untouched("fn f() {\n    a();\n    b.c();\n    x = 1;\n}\n");
         assert_untouched(
             "fn f() {\n    assert!(a);\n    assert_eq!(b, c);\n    debug_assert!(d);\n}\n",
+        );
+    }
+
+    #[test]
+    fn a_trailing_loop_is_not_a_tail() {
+        assert_paragraphs(
+            "fn f(v: &[u8]) {\n    let (x, y) = split(v);\n    let (z, a) = split(v);\n    for i in v {\n        go(i);\n    }\n}\n",
+            "fn f(v: &[u8]) {\n    let (x, y) = split(v);\n    let (z, a) = split(v);\n\n    for i in v {\n        go(i);\n    }\n}\n",
+        );
+        assert_paragraphs(
+            "fn f() {\n    let x = 1;\n    while go(x) {\n        step();\n    }\n}\n",
+            "fn f() {\n    let x = 1;\n\n    while go(x) {\n        step();\n    }\n}\n",
+        );
+        assert_paragraphs(
+            "fn f() {\n    let x = 1;\n    if x > 0 {\n        go(x);\n    }\n}\n",
+            "fn f() {\n    let x = 1;\n\n    if x > 0 {\n        go(x);\n    }\n}\n",
+        );
+    }
+
+    #[test]
+    fn a_tail_that_can_be_the_value_stays_attached() {
+        assert_untouched(
+            "fn f() -> u8 {\n    let x = 1;\n    if x > 0 {\n        x\n    } else {\n        0\n    }\n}\n",
+        );
+        assert_untouched(
+            "fn f() -> u8 {\n    let x = 1;\n    match x {\n        0 => 1,\n        _ => x,\n    }\n}\n",
+        );
+        assert_untouched(
+            "fn f() -> u8 {\n    let x = 1;\n    loop {\n        break x;\n    }\n}\n",
+        );
+    }
+
+    #[test]
+    fn control_flow_is_its_own_paragraph() {
+        assert_paragraphs(
+            "fn f(v: &[u8]) {\n    a();\n    for i in v {\n        go(i);\n    }\n    done();\n}\n",
+            "fn f(v: &[u8]) {\n    a();\n\n    for i in v {\n        go(i);\n    }\n\n    done();\n}\n",
+        );
+        assert_paragraphs(
+            "fn f() {\n    if x {\n        a();\n    }\n    if y {\n        b();\n    }\n    match z {\n        _ => c(),\n    };\n    done();\n}\n",
+            "fn f() {\n    if x {\n        a();\n    }\n\n    if y {\n        b();\n    }\n\n    match z {\n        _ => c(),\n    };\n\n    done();\n}\n",
+        );
+        assert_paragraphs(
+            "fn f() {\n    assert!(a);\n    unsafe {\n        b();\n    }\n    let c = 1;\n}\n",
+            "fn f() {\n    assert!(a);\n\n    unsafe {\n        b();\n    }\n\n    let c = 1;\n}\n",
+        );
+    }
+
+    #[test]
+    fn one_line_control_flow_is_a_plain_statement() {
+        assert_untouched("fn f() {\n    a();\n    unsafe { b() };\n    c();\n}\n");
+    }
+
+    #[test]
+    fn block_arms_are_separated() {
+        assert_paragraphs(
+            "fn f(n: u8) {\n    match n {\n        1 => {\n            a();\n        }\n        2 => {\n            b();\n        }\n        3 => c(),\n        4 => d(),\n        _ => {}\n    }\n}\n",
+            "fn f(n: u8) {\n    match n {\n        1 => {\n            a();\n        }\n\n        2 => {\n            b();\n        }\n\n        3 => c(),\n        4 => d(),\n        _ => {}\n    }\n}\n",
+        );
+        assert_paragraphs(
+            "fn f(n: u8) {\n    match n {\n        0 => a(),\n        1 if n > 0 => unsafe {\n            b();\n        },\n        _ => c(),\n    }\n}\n",
+            "fn f(n: u8) {\n    match n {\n        0 => a(),\n\n        1 if n > 0 => unsafe {\n            b();\n        },\n\n        _ => c(),\n    }\n}\n",
+        );
+    }
+
+    #[test]
+    fn expression_arms_stay_together() {
+        assert_untouched(
+            "fn f(n: u8) -> u8 {\n    match n {\n        0 => 1,\n        1 => call(\n            n,\n        ),\n        _ => {}\n    }\n}\n",
+        );
+    }
+
+    #[test]
+    fn a_comment_between_arms_is_left_alone() {
+        assert_untouched(
+            "fn f(n: u8) {\n    match n {\n        1 => {\n            a();\n        }\n        // two\n        2 => {\n            b();\n        }\n    }\n}\n",
+        );
+    }
+
+    #[test]
+    fn skipped_arms_and_matches_are_left_alone() {
+        assert_untouched(
+            "fn f(n: u8) {\n    match n {\n        1 => {\n            a();\n        }\n        #[rustfmt::skip]\n        2 => {\n            b();\n        }\n    }\n}\n",
+        );
+        assert_untouched(
+            "fn f(n: u8) {\n    let x = #[rustfmt::skip] match n {\n        1 => {\n            a();\n        }\n        _ => {\n            b();\n        }\n    };\n}\n",
+        );
+    }
+
+    #[test]
+    fn nested_matches_are_reached() {
+        assert_paragraphs(
+            "fn f(n: u8) {\n    let x = match n {\n        1 => match n {\n            1 => {\n                a();\n            }\n            _ => b(),\n        },\n        _ => c(),\n    };\n}\n",
+            "fn f(n: u8) {\n    let x = match n {\n        1 => match n {\n            1 => {\n                a();\n            }\n\n            _ => b(),\n        },\n        _ => c(),\n    };\n}\n",
         );
     }
 

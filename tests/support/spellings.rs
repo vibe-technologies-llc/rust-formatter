@@ -38,6 +38,7 @@ pub fn erase_indices(path: &str) -> String {
             rest = &rest[digits..];
         }
     }
+
     out.push_str(rest);
     out
 }
@@ -99,6 +100,7 @@ fn with_segment(path: &mut String, key: &str, body: impl FnOnce(&mut String)) {
     if !path.is_empty() {
         path.push('.');
     }
+
     path.push_str(key);
     body(path);
     path.truncate(restore);

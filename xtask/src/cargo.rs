@@ -124,6 +124,7 @@ pub fn artifacts(command: &mut Command) -> Result<Vec<Artifact>> {
         if message.reason != ARTIFACT {
             continue;
         }
+
         artifacts.push(Artifact {
             bin: target.kind.iter().any(|kind| kind == BIN_KIND),
             name: target.name,
@@ -147,9 +148,11 @@ pub fn release_binary(manifest: &Path, target_dir: Option<&Path>) -> Result<Path
             "--manifest-path",
         ])
         .arg(manifest);
+
     if manifest.with_file_name("Cargo.lock").is_file() {
         command.arg("--locked");
     }
+
     if let Some(dir) = target_dir {
         command.arg("--target-dir").arg(dir);
     }

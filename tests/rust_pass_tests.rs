@@ -53,6 +53,60 @@ fn writing_inserts_paragraphs_and_check_then_passes() {
 }
 
 #[test]
+fn control_flow_and_block_arms_get_paragraphs_and_check_then_passes() {
+    needs_nightly!();
+
+    let source = "fn main() {
+    let (x, y) = split();
+    match x {
+        1 => {
+            a();
+        }
+        2 => {
+            b();
+        }
+        3 => c(),
+        _ => {}
+    }
+    let (z, w) = split();
+    for i in [x, y, z, w] {
+        go(i);
+    }
+}
+";
+    let expected = "fn main() {
+    let (x, y) = split();
+
+    match x {
+        1 => {
+            a();
+        }
+
+        2 => {
+            b();
+        }
+
+        3 => c(),
+        _ => {}
+    }
+
+    let (z, w) = split();
+
+    for i in [x, y, z, w] {
+        go(i);
+    }
+}
+";
+    let (_temp, file) = loose_file(source);
+
+    formatter().arg(&file).assert().success();
+
+    assert_eq!(fs::read_to_string(&file).unwrap(), expected);
+
+    formatter().arg("--check").arg(&file).assert().success();
+}
+
+#[test]
 fn check_flags_a_file_rustfmt_alone_calls_clean() {
     needs_nightly!();
 

@@ -135,12 +135,14 @@ impl HttpClient {
         loop {
             match self.follow(url, etag) {
                 Ok(fetched) => return Ok(fetched),
+
                 Err(err) if attempt < self.retries && retry_delay(&err).is_some() => {
                     let hinted = retry_delay(&err).unwrap_or_default();
 
                     thread::sleep(hinted.max(backoff(attempt)));
                     attempt += 1;
                 }
+
                 Err(err) => return Err(err),
             }
         }
@@ -180,8 +182,10 @@ impl HttpClient {
 
                     return Ok(Fetched::Body { bytes, etag });
                 }
+
                 304 => return Ok(Fetched::NotModified),
                 404 | 410 => return Ok(Fetched::NotFound),
+
                 301 | 302 | 303 | 307 | 308 => {
                     let location = response
                         .headers()
@@ -193,6 +197,7 @@ impl HttpClient {
 
                     target = self.redirect_target(&target, location)?;
                 }
+
                 other => {
                     let retry_after = response
                         .headers()
@@ -222,6 +227,7 @@ impl HttpClient {
         if scheme != "https" && !(self.allow_cleartext && scheme == "http") {
             return Err(HttpError::Redirect(format!("{location} is not https")));
         }
+
         if !host.eq_ignore_ascii_case(origin) {
             return Err(HttpError::Redirect(format!(
                 "{location} leaves the registry host {origin}"
@@ -236,6 +242,7 @@ fn transport_error(err: ureq::Error) -> HttpError {
         ureq::Error::Tls(_) | ureq::Error::Pem(_) | ureq::Error::Rustls(_) => {
             HttpError::Tls(err.to_string())
         }
+
         other => HttpError::Transport(other.to_string()),
     }
 }
@@ -245,11 +252,13 @@ fn transport_error(err: ureq::Error) -> HttpError {
 fn retry_delay(err: &HttpError) -> Option<Duration> {
     match err {
         HttpError::Transport(_) => Some(Duration::ZERO),
+
         HttpError::Status { code, retry_after }
             if matches!(code, 408 | 429) || (500..600).contains(code) =>
         {
             Some(retry_after.unwrap_or_default())
         }
+
         _ => None,
     }
 }
@@ -451,6 +460,7 @@ mod tests {
                 .unwrap(),
             "https://index.crates.io/se/rd/serde2"
         );
+
         for bad in [
             "http://index.crates.io/se/rd/serde",
             "https://evil.example.com/se/rd/serde",

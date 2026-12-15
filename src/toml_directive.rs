@@ -40,13 +40,16 @@ impl Regions {
             if let Some(at) = comment {
                 match (marker(&split.content[at + 1..]), open) {
                     (Some(Marker::Off), None) => open = Some(offset),
+
                     (Some(Marker::On), Some(start)) => {
                         spans.push(start..end);
                         open = None;
                     }
+
                     _ => {}
                 }
             }
+
             offset = end;
         }
 
@@ -218,9 +221,11 @@ impl Frozen {
             if nodes.len() <= *index {
                 nodes.resize_with(index + 1, Self::untouched);
             }
+
             node = &mut nodes[*index];
             node.touched = true;
         }
+
         node.prefix = Some(cover);
     }
 
@@ -372,7 +377,9 @@ impl<'a> Guard<'a> {
             if others_touched {
                 return None;
             }
+
             node = nodes.get(*index)?;
+
             if let Some((next, _)) = steps.peek()
                 && !node.passes_through(next)
             {
@@ -425,6 +432,7 @@ fn children_of(table: &Table, regions: &Regions) -> Built {
                     children: HashMap::new(),
                 }]
             }
+
             Item::Table(child) => vec![frozen_table(
                 child,
                 key_span.as_ref(),
@@ -441,9 +449,11 @@ fn children_of(table: &Table, regions: &Regions) -> Built {
         let keyed = nodes.iter().any(|node| node.keyed);
 
         any |= keyed;
+
         if writes_a_header(item) {
             headers |= keyed;
         }
+
         if nodes.iter().any(|node| node.touched) {
             children.insert(Box::from(name), nodes);
         }
@@ -556,6 +566,7 @@ mod tests {
 
             assert_eq!(regions(&text).len(), 1, "{off}");
         }
+
         for (off, on) in OFF.iter().zip(ON) {
             let text = format!("# {off}\na = 1\n# {on}\nb = 2\n");
 

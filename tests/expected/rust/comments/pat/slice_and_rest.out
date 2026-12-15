@@ -6,6 +6,7 @@ pub fn peek(values: &mut [u8]) -> Option<u8> {
             let _ = rest;
             Some(*first)
         }
+
         [] => None,
     }
 }

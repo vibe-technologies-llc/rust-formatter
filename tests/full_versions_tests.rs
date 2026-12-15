@@ -681,9 +681,11 @@ fn the_disk_cache_revalidates_rather_than_refetching() {
             if request.if_none_match.as_deref() == Some("\"v1\"") {
                 return Reply::status(304);
             }
+
             counter.fetch_add(1, Ordering::SeqCst);
             Reply::ok(index_jsonl(&[("1.2.3", false)])).with_etag("\"v1\"")
         }
+
         _ => Reply::status(404),
     };
     let fixture = Fixture::new(route);
@@ -711,6 +713,7 @@ fn serde_route(version: &'static str) -> impl Fn(&Request) -> Reply + Send + Syn
             }
             Reply::ok(index_jsonl(&[(version, false)])).with_etag("\"same\"")
         }
+
         _ => Reply::status(404),
     }
 }
@@ -891,6 +894,7 @@ fn a_rate_limited_request_is_retried() {
             }
             Reply::ok(index_jsonl(&[("1.2.3", false)]))
         }
+
         _ => Reply::status(404),
     };
     let fixture = Fixture::new(route);
@@ -909,6 +913,7 @@ fn a_redirect_off_the_registry_host_is_refused() {
         "serde" => {
             Reply::status(301).with_header("Location", "https://evil.example.com/se/rd/serde")
         }
+
         _ => Reply::status(404),
     };
     let fixture = Fixture::new(route);
@@ -1235,6 +1240,7 @@ fn full_versions_asks_for_each_crate_exactly_once() {
     for index in 0..12 {
         let _ = writeln!(manifest, "dep-{index} = \"0.4\"");
     }
+
     write_project(fixture.path(), &manifest);
 
     fixture.run().assert().success();
@@ -1341,6 +1347,7 @@ fn cargo_index_cache(rows: &[(&str, bool)]) -> Vec<u8> {
     bytes.extend_from_slice(&2_u32.to_le_bytes());
     bytes.extend_from_slice(b"etag: \"local\"");
     bytes.push(0);
+
     for (num, yanked) in rows {
         bytes.extend_from_slice(num.as_bytes());
         bytes.push(0);
@@ -1470,6 +1477,7 @@ mod mock_registry {
             self.shutdown.store(true, Ordering::SeqCst);
             // Wake the blocked `accept()` so the acceptor observes the flag.
             let _ = TcpStream::connect(self.addr);
+
             if let Some(acceptor) = self.acceptor.take() {
                 let _ = acceptor.join();
             }
@@ -1542,6 +1550,7 @@ mod mock_registry {
                         if_none_match,
                     })
                 }
+
                 None => Reply::status(404),
             };
 
@@ -1568,6 +1577,7 @@ mod mock_registry {
             for (name, value) in &reply.headers {
                 let _ = write!(response, "{name}: {value}\r\n");
             }
+
             response.push_str("\r\n");
 
             if stream.write_all(response.as_bytes()).is_err()

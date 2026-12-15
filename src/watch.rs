@@ -152,7 +152,9 @@ fn drive(
         if !self_only && talkative(options) {
             let _ = streams.note_line(&triggered(&changed));
         }
+
         iterate(options, selector, streams, session, self_only)?;
+
         for scope in scopes.iter_mut() {
             scope.refresh_build_dirs();
         }
@@ -192,6 +194,7 @@ fn run_once(
         // A tree with nothing formattable in it yet is what a watch is for: the
         // first file to land in it is the run's first work.
         Err(Error::NoFormattableFilesFound(_)) => return Ok(()),
+
         Err(err) => {
             let _ = streams.paint_note(|out| paint_error(&err, out));
 
@@ -203,6 +206,7 @@ fn run_once(
         for warning in &plan.warnings {
             let _ = streams.note_line(warning);
         }
+
         session.warnings.clone_from(&plan.warnings);
     }
 
@@ -210,6 +214,7 @@ fn run_once(
     let warnings = plan.warnings.clone();
     let result = match runner::run_format_plan(plan, options, selector, streams) {
         Ok(result) => result,
+
         Err(err) => {
             let _ = streams.paint_note(|out| paint_error(&err, out));
 
@@ -302,6 +307,7 @@ impl Session {
 
         if self_only && !rewrote.is_empty() {
             self.rounds += 1;
+
             if self.rounds >= MAX_SELF_TRIGGER_ROUNDS && !self.braked {
                 self.braked = true;
 
@@ -321,6 +327,7 @@ impl Session {
             self.rounds = 0;
             self.braked = false;
         }
+
         self.written = rewrote.to_vec();
         chasing
     }
@@ -408,6 +415,7 @@ fn scopes(options: &FormatterOptions, selector: &Selector) -> Result<Vec<Scope>>
             for target in &plan.targets {
                 scopes.push(scope_of(target, options, selector)?);
             }
+
             if scopes.is_empty() {
                 let fallback = options
                     .targets
@@ -418,6 +426,7 @@ fn scopes(options: &FormatterOptions, selector: &Selector) -> Result<Vec<Scope>>
             }
             Ok(scopes)
         }
+
         Err(Error::NoFormattableFilesFound(directory)) => Ok(vec![Scope::recursive(
             detector::absolutize(&directory),
             selector,
@@ -449,10 +458,13 @@ fn scope_of(target: &TargetKind, options: &FormatterOptions, selector: &Selector
             };
             Scope::recursive(detector::absolutize(&tree), selector)
         }
+
         TargetKind::LooseDirectory { root_dir, .. } => {
             Scope::recursive(detector::absolutize(root_dir), selector)
         }
+
         TargetKind::SingleFile(file) => Scope::containing(file, selector),
+
         TargetKind::FileList {
             rust_files,
             toml_files,
@@ -495,15 +507,18 @@ fn dedupe(mut scopes: Vec<Scope>) -> Vec<Scope> {
         if covered && scope.only.is_none() {
             continue;
         }
+
         if covered && scope.only.is_some() {
             continue;
         }
+
         if kept
             .iter()
             .any(|earlier| earlier.root == scope.root && earlier.only == scope.only)
         {
             continue;
         }
+
         kept.push(scope);
     }
     kept
@@ -531,17 +546,21 @@ fn triggered_by(event: &DebouncedEvent, scopes: &[Scope]) -> Option<PathBuf> {
     if event.need_rescan() {
         return Some(PathBuf::new());
     }
+
     for path in &event.paths {
         for scope in scopes {
             if !path.starts_with(&scope.root) {
                 continue;
             }
+
             if let Some(only) = &scope.only {
                 if path == only {
                     return Some(path.clone());
                 }
+
                 continue;
             }
+
             if !reachable(path, scope) {
                 continue;
             }
@@ -606,6 +625,7 @@ fn reachable(path: &Path, scope: &Scope) -> bool {
         if gate.prunes(current, name) {
             return false;
         }
+
         directory = current.parent();
     }
     true
@@ -647,6 +667,7 @@ mod tests {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).expect("parent");
         }
+
         fs::write(path, contents).expect("write");
     }
 
@@ -837,6 +858,7 @@ mod tests {
     fn a_source_file_triggers() {
         let dir = tree();
         let scopes = only_scope(dir.path());
+
         for name in ["a.rs", "b.toml", "nested/c.rs"] {
             let path = detector::absolutize(&dir.path().join(name));
 
@@ -853,6 +875,7 @@ mod tests {
     fn anything_else_does_not_trigger() {
         let dir = tree();
         let scopes = only_scope(dir.path());
+
         for name in ["README.md", "a.txt", "Makefile"] {
             let path = detector::absolutize(&dir.path().join(name));
 

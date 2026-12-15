@@ -36,8 +36,10 @@ pub(crate) fn version_cmp(a: &str, b: &str) -> Ordering {
                         leading_zeroes = x.len().cmp(&y.len());
                     }
                 }
+
                 other => return other,
             }
+
             left = x_rest;
             right = y_rest;
             continue;
@@ -47,6 +49,7 @@ pub(crate) fn version_cmp(a: &str, b: &str) -> Ordering {
             Ordering::Equal => {}
             other => return other,
         }
+
         left = &left[x.len_utf8()..];
         right = &right[y.len_utf8()..];
     }

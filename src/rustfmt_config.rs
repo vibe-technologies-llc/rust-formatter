@@ -44,6 +44,7 @@ fn platform_config_dir(env: EnvLookup<'_>) -> Option<PathBuf> {
             .map(PathBuf::from)
             .filter(|dir| dir.is_absolute());
     }
+
     if cfg!(target_os = "macos") {
         return home_dir(env).map(|home| home.join("Library").join("Application Support"));
     }
@@ -125,6 +126,7 @@ pub fn materialize(
                 .parse::<toml_edit::DocumentMut>()
                 .map_err(|err| Error::toml_parse(path, &source, &err))?
         }
+
         None => toml_edit::DocumentMut::new(),
     };
 

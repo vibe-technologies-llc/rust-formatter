@@ -41,6 +41,7 @@ impl Tree {
                 }
                 Self::Array(items)
             }
+
             Self::Table(entries) => {
                 let mut entries: Vec<(String, Self)> = entries
                     .iter()
@@ -52,6 +53,7 @@ impl Tree {
                 }
                 Self::Table(entries)
             }
+
             other => other.clone(),
         }
     }

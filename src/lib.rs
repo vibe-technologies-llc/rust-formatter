@@ -164,6 +164,7 @@ fn execute(
                 },
             );
         }
+
         emitted(streams.product(&config))?;
         return Ok(0);
     }
@@ -198,11 +199,13 @@ fn execute(
                 },
             );
         }
+
         emit_plan_warnings(&plan.warnings, options, streams)?;
 
         for (path, _) in &files {
             emitted(streams.product_line(&listed(path, streams)))?;
         }
+
         return Ok(0);
     }
 
@@ -231,9 +234,11 @@ fn execute(
             Err(err) => result.file_errors.push(err),
         }
     }
+
     if let Some(staged) = staged {
         staged.settle(options, &mut result);
     }
+
     warnings.extend(result.warnings.iter().cloned());
 
     report_run(&result, &warnings, explicit, options, streams, false)
@@ -270,6 +275,7 @@ pub(crate) fn report_run(
             }];
             envelope.content = Some(&preview.content);
         }
+
         return report(streams, &envelope);
     }
 
@@ -278,6 +284,7 @@ pub(crate) fn report_run(
             emitted(streams.note_line(warning))?;
         }
     }
+
     for alert in &result.alerts {
         emitted(streams.note_line(alert))?;
     }
@@ -305,6 +312,7 @@ pub(crate) fn report_run(
         for path in result.changed_paths() {
             emitted(streams.product_line(&listed(path, streams)))?;
         }
+
         return Ok(result.process_exit_code());
     }
 
@@ -319,6 +327,7 @@ pub(crate) fn report_run(
             if let Some(diff) = &outcome.diff {
                 emitted(streams.product(&shown_diff(diff, streams)))?;
             }
+
             if let Some(note) = &outcome.note
                 && !options.quiet
             {
@@ -391,6 +400,7 @@ fn run_mode(options: &FormatterOptions) -> ReportMode {
     if options.print_config {
         return ReportMode::PrintConfig;
     }
+
     if options.stdin {
         return ReportMode::Stdin;
     }
@@ -496,6 +506,7 @@ pub(crate) fn format_buffer(
     let mut resolved = options.clone();
 
     resolved.stdin_filepath = filepath.map(detector::absolutize);
+
     if language == Kind::Rust {
         resolved.edition = runner::stdin_edition(resolved.stdin_filepath.as_deref(), options);
     }

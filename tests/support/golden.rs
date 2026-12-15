@@ -20,6 +20,7 @@ pub fn check(path: &Path, actual: &[u8]) -> Option<String> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).expect("golden directory");
         }
+
         fs::write(path, actual).expect("write golden");
         return None;
     }

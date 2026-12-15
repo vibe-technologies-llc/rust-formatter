@@ -209,11 +209,13 @@ fn render(version: u32, mode: Mode, fallback: &Path) -> Option<String> {
              # `rust-formatter hook uninstall`. Editing this file is fine, but the\n\
              # line above is how it is recognised and upgraded -- keep it.\n"
         }
+
         VERSION => {
             "# Written by `rust-formatter hook install`; remove it with\n\
              # `rust-formatter hook uninstall`. `hook install` refuses to replace\n\
              # a copy that has been edited, and `hook uninstall` leaves it alone.\n"
         }
+
         _ => return None,
     };
 
@@ -268,6 +270,7 @@ pub fn install(
     let outcome = match located.state {
         State::Foreign if !force => return Ok((located, Err(Refused::Foreign))),
         State::Edited { .. } if !force => return Ok((located, Err(Refused::Edited))),
+
         State::Foreign | State::Edited { .. } => {
             let backup = located.directory.join(BACKUP);
 
@@ -278,6 +281,7 @@ pub fn install(
             fs::copy(&located.path, &backup).map_err(|err| Error::io(&backup, err))?;
             Installed::Forced
         }
+
         State::Ours { version, mode: had } => {
             let existing = fs::read(&located.path).map_err(|err| Error::io(&located.path, err))?;
 
@@ -287,6 +291,7 @@ pub fn install(
                 Installed::Upgraded { version, mode: had }
             }
         }
+
         State::Absent => Installed::Fresh,
     };
 
@@ -326,6 +331,7 @@ pub fn uninstall(cwd: &Path) -> Result<(Located, std::result::Result<Uninstalled
         State::Foreign => return Ok((located, Err(Refused::Foreign))),
         State::Edited { .. } => return Ok((located, Err(Refused::Edited))),
         State::Absent => Uninstalled::Absent,
+
         State::Ours { mode, .. } => {
             fs::remove_file(&located.path).map_err(|err| Error::io(&located.path, err))?;
 
@@ -398,6 +404,7 @@ mod tests {
 
             assert!(text.starts_with("#!/bin/sh\n"), "{text}");
             assert!(text.ends_with('\n'), "{text}");
+
             for line in text.lines() {
                 assert!(
                     !line.starts_with("    ") && !line.starts_with(" \t"),

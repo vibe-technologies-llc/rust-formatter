@@ -362,6 +362,7 @@ impl<'a> Formatter<'a> {
         let mut requests = Vec::new();
 
         collect_dep_requests(doc.as_table(), Scope::ROOT, guard, &mut requests);
+
         if !requests.is_empty() {
             lookup.prewarm(&requests);
         }
@@ -422,6 +423,7 @@ impl<'a> Formatter<'a> {
                 self.header_index.set(index + 1);
                 Some((index, array_of_tables))
             }
+
             TableKind::Root | TableKind::Dotted { .. } => None,
         };
 
@@ -429,6 +431,7 @@ impl<'a> Formatter<'a> {
         let (header_level, level) = match kind {
             TableKind::Root => (0, Level::ROOT),
             TableKind::Dotted { .. } => (level.body, level),
+
             TableKind::Header { array_of_tables } => {
                 // A header nobody writes indents nothing beneath it, so an
                 // implicit `[a.b.c]` with no `[a]` above it stays flush.
@@ -467,11 +470,14 @@ impl<'a> Formatter<'a> {
 
                             set_prefix(key.leaf_decor_mut(), self.source, &prefix);
                         }
+
                         continue;
                     }
+
                     if scope.kind.holds_deps() {
                         self.pin_dep(key.get(), value, scope);
                     }
+
                     if scope.kind == ScopeKind::Deps {
                         self.apply_cargo_conventions(value);
                     }
@@ -499,12 +505,14 @@ impl<'a> Formatter<'a> {
                             self.take_over_dotted_leaf(inline, &prefix);
                             true
                         }
+
                         _ => false,
                     };
 
                     self.key_decor(&mut key, if moved { "" } else { &prefix });
                     self.leaf_decor(value);
                 }
+
                 Item::Table(child) => {
                     let child_guard = guard.child(key.get(), 0);
                     let child_kind = if child.is_dotted() {
@@ -537,6 +545,7 @@ impl<'a> Formatter<'a> {
                         child_guard,
                     );
                 }
+
                 Item::ArrayOfTables(children) => {
                     if !frozen_key {
                         Self::header_key_decor(&mut key);
@@ -544,6 +553,7 @@ impl<'a> Formatter<'a> {
 
                     let child_path = self.child_path(scope, key.get());
                     let child_scope = scope.child(&child_path, key.get());
+
                     for (index, child) in children.iter_mut().enumerate() {
                         self.table(
                             child,
@@ -556,6 +566,7 @@ impl<'a> Formatter<'a> {
                         );
                     }
                 }
+
                 Item::None => {}
             }
         }
@@ -579,6 +590,7 @@ impl<'a> Formatter<'a> {
 
             set_prefix(table.decor_mut(), source, &prefix);
         }
+
         if !guard.own() {
             let suffix = same_line_comment_suffix(&raw_to_str(table.decor().suffix(), source));
 
@@ -732,11 +744,13 @@ impl<'a> Formatter<'a> {
             for (_, value) in table.iter_mut() {
                 self.value(value, child);
             }
+
             if keys == 0 {
                 Self::collapse_empty(table);
             } else {
                 self.collapse_to_one_line(table);
             }
+
             return;
         }
 
@@ -834,9 +848,11 @@ impl<'a> Formatter<'a> {
                 &mut promoted,
                 guard,
             );
+
             if promoted.is_empty() {
                 return;
             }
+
             renumber_positions(doc.as_table_mut(), &promoted);
         }
     }
@@ -879,6 +895,7 @@ impl<'a> Formatter<'a> {
                 promoted.push(Step::Key(name.clone()));
                 out.push((anchor, promoted));
             }
+
             if !wanted.is_empty() {
                 // `insert_formatted` appends, and map order decides both which
                 // header the walk sees first and where the next promotion in
@@ -985,6 +1002,7 @@ impl<'a> Formatter<'a> {
         if inline_body_has_comment(table, self.source) {
             return false;
         }
+
         if ctx.force_inline {
             return true;
         }
@@ -1039,6 +1057,7 @@ impl<'a> Formatter<'a> {
             Some((_, Value::InlineTable(child))) => {
                 self.collapse_carry(child, outer + own).unwrap_or(0)
             }
+
             _ => 0,
         };
 
@@ -1058,6 +1077,7 @@ impl<'a> Formatter<'a> {
         table.set_trailing_comma(false);
         table.set_trailing("");
         table.fmt();
+
         for (_, value) in table.iter_mut() {
             if let Some(chain) = value.as_inline_table_mut()
                 && chain.is_dotted()
@@ -1065,6 +1085,7 @@ impl<'a> Formatter<'a> {
                 reset_dotted_chain(chain);
             }
         }
+
         if self.style.inline_table_spacing == Spacing::Compact {
             table.set_trailing("");
             trim_leading_space(table);
@@ -1116,10 +1137,13 @@ impl<'a> Formatter<'a> {
                     if !between.contains('#') {
                         continue;
                     }
+
                     prefix.truncate(prefix.trim_end_matches([' ', '\t']).len());
+
                     if !prefix.ends_with(['\n', '\r']) {
                         prefix.push('\n');
                     }
+
                     prefix.push_str(&between);
                 }
                 (
@@ -1221,6 +1245,7 @@ impl<'a> Formatter<'a> {
                     },
                 );
             }
+
             self.wrap_array(array, ctx.indent, comma, &decors, &rest);
         } else {
             let child = Ctx {
@@ -1234,6 +1259,7 @@ impl<'a> Formatter<'a> {
             for value in array.iter_mut() {
                 self.value(value, child);
             }
+
             self.inline_array(array);
         }
     }
@@ -1242,9 +1268,11 @@ impl<'a> Formatter<'a> {
         if array_body_has_comment(array, self.source) {
             return true;
         }
+
         if ctx.force_inline {
             return false;
         }
+
         if self.prefers_break_array(array) {
             return true;
         }
@@ -1267,6 +1295,7 @@ impl<'a> Formatter<'a> {
         if array.is_empty() {
             return false;
         }
+
         match self.style.arrays {
             ArrayStyle::Preserve if array_is_multiline(array, self.source) => return true,
             ArrayStyle::Expand if array.iter().take(2).count() == 2 => return true,
@@ -1373,6 +1402,7 @@ impl<'a> Formatter<'a> {
                 self.take_over_dotted_leaf(child, prefix);
                 key.dotted_decor_mut().clear();
             }
+
             _ => set_prefix(key.leaf_decor_mut(), self.source, prefix),
         }
     }
@@ -1487,6 +1517,7 @@ impl<'a> Formatter<'a> {
                 if wrote {
                     out.extend(std::iter::repeat_n('\n', blanks.min(style.max_blank_lines)));
                 }
+
                 blanks = 0;
                 wrote = true;
                 out.push_str(&indent);
@@ -1496,6 +1527,7 @@ impl<'a> Formatter<'a> {
                 blanks += 1;
             }
         }
+
         if wrote {
             out.extend(std::iter::repeat_n('\n', blanks.min(style.max_blank_lines)));
         }
@@ -1556,6 +1588,7 @@ impl<'a> Formatter<'a> {
             if index > 0 {
                 column += 2;
             }
+
             column = self.value_end(value, column)?;
         }
         Some(column + pad + 1)
@@ -1575,12 +1608,15 @@ impl<'a> Formatter<'a> {
             if index > 0 {
                 column += 2;
             }
+
             for (segment, key) in path.iter().enumerate() {
                 if segment > 0 {
                     column += 1;
                 }
+
                 column = self.text_end(column, &key.display_repr());
             }
+
             column = self.value_end(value, column + 3)?;
         }
         Some(column + pad + 1)
@@ -1599,6 +1635,7 @@ impl<'a> Formatter<'a> {
         }
 
         let facts = value_dep_facts(crate_key, value);
+
         if facts.is_reportable() {
             self.record(
                 scope,
@@ -1642,6 +1679,7 @@ impl<'a> Formatter<'a> {
             self.replace_version(value, full);
             return;
         }
+
         if let Some(version) = value
             .as_inline_table_mut()
             .and_then(|table| table.get_mut("version"))
@@ -1687,6 +1725,7 @@ impl<'a> Formatter<'a> {
         let Resolution::Pinned(full) = outcome else {
             return;
         };
+
         if let Some(Item::Value(version)) = table.get_mut("version") {
             self.replace_version(version, full);
         }
@@ -1723,6 +1762,7 @@ impl<'a> Formatter<'a> {
         let suffix = raw_to_str(value.decor().suffix(), self.source).into_owned();
 
         *value = Value::from(full);
+
         if !suffix.is_empty() {
             value.decor_mut().set_suffix(suffix);
         }
@@ -1762,20 +1802,24 @@ fn scan_headers(
         if let Some(position) = table.position() {
             walk.last_position = position;
         }
+
         if renders_header(table, array_of_tables) {
             out.push((walk.last_position, walk.index));
         }
+
         walk.index += 1;
     }
 
     for (_, item) in table {
         match item {
             Item::Table(child) => scan_headers(child, false, false, walk, out),
+
             Item::ArrayOfTables(children) => {
                 for child in children {
                     scan_headers(child, false, true, walk, out);
                 }
             }
+
             _ => {}
         }
     }
@@ -1817,6 +1861,7 @@ fn promotion_anchor(table: &Table, path: &[Step], name: &str, promoting: &[Strin
             Item::ArrayOfTables(children) => !children.is_empty(),
             _ => promoting.iter().any(|promoted| promoted == sibling),
         };
+
         if heads_a_block {
             let mut sibling_path = path.to_vec();
 
@@ -1848,6 +1893,7 @@ fn dotted_chains_as_tables(inline: &mut InlineTable) -> Table {
                 nested.set_implicit(false);
                 table.insert_formatted(&key, Item::Table(nested));
             }
+
             value => {
                 table.insert_formatted(&key, Item::Value(value));
             }
@@ -1864,6 +1910,7 @@ fn restore_order(table: &mut Table, order: &[String]) {
             taken.push(entry);
         }
     }
+
     for (key, item) in taken {
         table.insert_formatted(&key, item);
     }
@@ -1908,26 +1955,34 @@ fn collect_positioned(table: &Table, path: &mut Vec<Step>, out: &mut Vec<(isize,
         match item {
             Item::Table(child) => {
                 path.push(Step::Key(name.to_owned()));
+
                 if !child.is_dotted()
                     && let Some(position) = child.position()
                 {
                     out.push((position, path.clone()));
                 }
+
                 collect_positioned(child, path, out);
                 path.pop();
             }
+
             Item::ArrayOfTables(children) => {
                 path.push(Step::Key(name.to_owned()));
+
                 for (index, child) in children.iter().enumerate() {
                     path.push(Step::Index(index));
+
                     if let Some(position) = child.position() {
                         out.push((position, path.clone()));
                     }
+
                     collect_positioned(child, path, out);
                     path.pop();
                 }
+
                 path.pop();
             }
+
             _ => {}
         }
     }
@@ -1943,6 +1998,7 @@ fn table_at_mut<'t>(root: &'t mut Table, path: &[Step]) -> Option<&'t mut Table>
         };
         match table.get_mut(name)? {
             Item::Table(child) => table = child,
+
             Item::ArrayOfTables(children) => {
                 let Some(Step::Index(index)) = steps.next() else {
                     return None;
@@ -1950,6 +2006,7 @@ fn table_at_mut<'t>(root: &'t mut Table, path: &[Step]) -> Option<&'t mut Table>
 
                 table = children.get_mut(*index)?;
             }
+
             _ => return None,
         }
     }
@@ -1975,14 +2032,17 @@ fn normalize_table_keys(table: &mut Table, source: &str, guard: Guard<'_>) {
                     normalize_value_keys(value, source);
                 }
             }
+
             Item::Table(child) => {
                 normalize_table_keys(child, source, guard.child(key.get(), 0));
             }
+
             Item::ArrayOfTables(children) => {
                 for (index, child) in children.iter_mut().enumerate() {
                     normalize_table_keys(child, source, guard.child(key.get(), index));
                 }
             }
+
             Item::None => {}
         }
     }
@@ -1996,11 +2056,13 @@ fn normalize_value_keys(value: &mut Value, source: &str) {
                 normalize_value_keys(value, source);
             }
         }
+
         Value::Array(array) => {
             for value in array.iter_mut() {
                 normalize_value_keys(value, source);
             }
         }
+
         _ => {}
     }
 }
@@ -2014,6 +2076,7 @@ fn normalize_key(key: &mut KeyMut<'_>, source: &str) {
     if key.display_repr() == bare {
         return;
     }
+
     if key.default_repr().as_raw().as_str() != Some(bare.as_str()) {
         return;
     }
@@ -2043,6 +2106,7 @@ fn restore_decor(decor: &mut Decor, (prefix, suffix): CapturedDecor) {
     if let Some(prefix) = prefix {
         decor.set_prefix(prefix);
     }
+
     if let Some(suffix) = suffix {
         decor.set_suffix(suffix);
     }
@@ -2182,18 +2246,23 @@ fn collect_dep_requests<'a>(
             Item::Value(value) if scope.kind == ScopeKind::Deps => {
                 push_request(&value_dep_facts(key, value), out);
             }
+
             Item::Table(child) => {
                 if scope.kind == ScopeKind::Deps && !child_guard.key_frozen("version") {
                     push_request(&dep_facts(key, child), out);
                 }
+
                 collect_dep_requests(child, scope.child("", key), child_guard, out);
             }
+
             Item::ArrayOfTables(children) => {
                 let child_scope = scope.child("", key);
+
                 for (index, child) in children.iter().enumerate() {
                     collect_dep_requests(child, child_scope, guard.child(key, index), out);
                 }
             }
+
             _ => {}
         }
     }
@@ -2203,6 +2272,7 @@ fn push_request<'a>(facts: &DepFacts<'a>, out: &mut Vec<DepRequest<'a>>) {
     if facts.skip.is_some() {
         return;
     }
+
     if let Some(req) = facts.req {
         out.push(DepRequest {
             name: facts.name,
@@ -2237,13 +2307,16 @@ fn collect_dep_spans(table: &Table, scope: Scope<'_>, out: &mut HashMap<String, 
 
                 collect_dep_spans(child, scope.child(&path, key), out);
             }
+
             Item::ArrayOfTables(children) => {
                 let path = child_path(scope.path, key);
                 let child_scope = scope.child(&path, key);
+
                 for child in children {
                     collect_dep_spans(child, child_scope, out);
                 }
             }
+
             _ => {}
         }
     }
@@ -2280,6 +2353,7 @@ fn manifest_rust_version(table: &Table, context: &ManifestContext) -> Option<Par
     if let Some(literal) = declared.as_str() {
         return PartialVersion::parse(literal);
     }
+
     if declared
         .as_table_like()
         .and_then(|inherit| inherit.get("workspace"))
@@ -2356,6 +2430,7 @@ fn clear_chain_segments(table: &mut InlineTable) {
 /// down to the segment that actually renders it.
 fn reset_dotted_chain(chain: &mut InlineTable) {
     chain.fmt();
+
     for (_, value) in chain.iter_mut() {
         if let Some(child) = value.as_inline_table_mut()
             && child.is_dotted()
@@ -2372,6 +2447,7 @@ fn trim_leading_space(table: &mut InlineTable) {
 
     key.leaf_decor_mut().set_prefix("");
     key.dotted_decor_mut().set_prefix("");
+
     if let Some(child) = value.as_inline_table_mut()
         && child.is_dotted()
     {
@@ -2438,6 +2514,7 @@ fn set_prefix(decor: &mut Decor, source: &str, new: &str) {
     let unchanged = decor
         .prefix()
         .is_some_and(|raw| raw_to_str(Some(raw), source) == new);
+
     if !unchanged {
         decor.set_prefix(new);
     }
@@ -2459,6 +2536,7 @@ fn set_suffix(decor: &mut Decor, source: &str, new: &str) {
     let unchanged = decor
         .suffix()
         .is_some_and(|raw| raw_to_str(Some(raw), source) == new);
+
     if !unchanged {
         decor.set_suffix(new);
     }
@@ -2469,9 +2547,11 @@ fn push_hash_comment(out: &mut String, comment: &str) {
     let body = comment.trim_start_matches('#').trim_matches(COMMENT_PAD);
 
     out.push('#');
+
     for _ in 0..extra_hashes {
         out.push('#');
     }
+
     if !body.is_empty() {
         out.push(' ');
         out.push_str(body);
@@ -2521,6 +2601,7 @@ fn normalize_newlines(text: &str) -> Cow<'_, str> {
         rest = &rest[cr + 1..];
         rest = rest.strip_prefix('\n').unwrap_or(rest);
     }
+
     out.push_str(rest);
     Cow::Owned(out)
 }
@@ -3755,6 +3836,7 @@ mod tests {
     #[test]
     fn sort_deps_orders_every_dependency_table() {
         let style = with(|style| style.sort_deps = true);
+
         for section in [
             "dependencies",
             "dev-dependencies",
@@ -4953,15 +5035,19 @@ mod tests {
 
             match line.trim() {
                 "# fmt: off" if open.is_none() => open = Some(offset),
+
                 "# fmt: on" => {
                     if let Some(start) = open.take() {
                         found.push(text[start..end].to_owned());
                     }
                 }
+
                 _ => {}
             }
+
             offset = end;
         }
+
         if let Some(start) = open {
             found.push(text[start..].to_owned());
         }

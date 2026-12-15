@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use proc_macro2::{TokenStream, TokenTree};
-use syn::{Attribute, Meta, Stmt, visit::Visit};
+use syn::{Arm, Attribute, Meta, Stmt, visit::Visit};
 
 macro_rules! guarded {
     () => {
@@ -73,6 +73,13 @@ pub fn contains_skip(stmt: &Stmt) -> bool {
     finder.found
 }
 
+pub fn arm_contains_skip(arm: &Arm) -> bool {
+    let mut finder = SkipFinder::default();
+
+    finder.visit_arm(arm);
+    finder.found
+}
+
 #[derive(Default)]
 struct SkipFinder {
     found: bool,
@@ -119,6 +126,7 @@ fn collect_idents(tokens: TokenStream, idents: &mut BTreeSet<String>) {
             TokenTree::Ident(ident) => {
                 idents.insert(ident.to_string());
             }
+
             TokenTree::Group(group) => collect_idents(group.stream(), idents),
             TokenTree::Punct(_) | TokenTree::Literal(_) => {}
         }

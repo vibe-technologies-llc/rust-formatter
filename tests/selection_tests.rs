@@ -25,6 +25,7 @@ fn write(path: &Path, body: &str) -> PathBuf {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).unwrap();
     }
+
     fs::write(path, body).unwrap();
     path.to_path_buf()
 }
@@ -46,6 +47,7 @@ fn git_repo(dir: &Path) -> bool {
         toolchain::skip("git is unavailable");
         return false;
     }
+
     git(&["config", "user.email", "test@example.invalid"]);
     git(&["config", "user.name", "test"]);
     write(&dir.join("seed.txt"), "seed\n");
@@ -447,6 +449,7 @@ fn staged_works_before_the_first_commit() {
         toolchain::skip("git is unavailable");
         return;
     }
+
     git(
         temp.path(),
         &["config", "user.email", "test@example.invalid"],
@@ -520,6 +523,7 @@ fn staged_never_touches_the_index() {
     if !git_repo(temp.path()) {
         return;
     }
+
     write(&temp.path().join("indexed.toml"), DIRTY);
     git(temp.path(), &["add", "indexed.toml"]);
 
@@ -839,6 +843,7 @@ fn restage_reaches_the_index_of_each_submodule() {
     let inner = temp.path().join("sub");
 
     fs::create_dir_all(&inner).unwrap();
+
     if !git_repo(&inner) {
         return;
     }
@@ -846,6 +851,7 @@ fn restage_reaches_the_index_of_each_submodule() {
     let outer = temp.path().join("super");
 
     fs::create_dir_all(&outer).unwrap();
+
     if !git_repo(&outer) {
         return;
     }
@@ -895,6 +901,7 @@ fn a_submodule_uses_its_own_index_when_the_hook_names_the_superproject_index() {
     let inner = temp.path().join("sub");
 
     fs::create_dir_all(&inner).unwrap();
+
     if !git_repo(&inner) {
         return;
     }
@@ -902,6 +909,7 @@ fn a_submodule_uses_its_own_index_when_the_hook_names_the_superproject_index() {
     let outer = temp.path().join("super");
 
     fs::create_dir_all(&outer).unwrap();
+
     if !git_repo(&outer) {
         return;
     }
@@ -1168,6 +1176,7 @@ fn a_type_change_is_a_change() {
     if !git_repo(temp.path()) {
         return;
     }
+
     write(&temp.path().join("real.toml"), CLEAN);
 
     let swapped = temp.path().join("swapped.toml");
@@ -1302,6 +1311,7 @@ fn listed_paths_skip_every_location_the_walk_prunes() {
             if !git_repo(temp.path()) {
                 return;
             }
+
             for (path, body) in location.fixture {
                 write(&temp.path().join(path), body);
             }
@@ -1312,15 +1322,18 @@ fn listed_paths_skip_every_location_the_walk_prunes() {
             let mut cmd = formatter();
 
             cmd.current_dir(temp.path()).args(location.args);
+
             match scope {
                 ListedScope::Staged => {
                     git(temp.path(), &["add", "-A"]);
                     cmd.arg("--staged");
                 }
+
                 ListedScope::Since => {
                     commit_all(temp.path(), "change");
                     cmd.args(["--since", "HEAD~1"]);
                 }
+
                 ListedScope::FilesFrom => {
                     let list = write(
                         &lists.path().join("list.txt"),
@@ -1330,9 +1343,11 @@ fn listed_paths_skip_every_location_the_walk_prunes() {
                     cmd.arg("--files-from").arg(list);
                 }
             }
+
             cmd.assert().success();
 
             assert_eq!(read(&kept), CLEAN, "{} under {scope:?}", location.name);
+
             if read(&pruned) != DIRTY {
                 rewritten.push(format!("{} under {scope:?}", location.name));
             }
@@ -1448,6 +1463,7 @@ fn workspace(root: &Path) {
         &root.join("Cargo.toml"),
         "[workspace]\nmembers = [\"crates/a\", \"crates/b\"]\nresolver = \"2\"\n",
     );
+
     for name in ["a", "b"] {
         let dir = root.join("crates").join(name);
 
@@ -2042,9 +2058,11 @@ fn the_manifest_search_stops_at_the_repository_root() {
     let inner = temp.path().join("inner");
 
     fs::create_dir_all(&inner).unwrap();
+
     if !git_repo(&inner) {
         return;
     }
+
     write(&inner.join("loose.toml"), DIRTY);
 
     formatter()
@@ -2064,6 +2082,7 @@ fn a_manifest_inside_the_repository_is_still_found() {
     if !git_repo(temp.path()) {
         return;
     }
+
     write(
         &temp.path().join("Cargo.toml"),
         "[package]\nname = \"inner\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
@@ -2138,10 +2157,12 @@ fn a_staged_rename_is_formatted_under_its_new_name_and_a_staged_delete_is_skippe
         let mut command = formatter();
 
         command.current_dir(temp.path());
+
         match scope {
             ListedScope::Staged => command.arg("--staged"),
             _ => command.args(["--since", "HEAD"]),
         };
+
         command.assert().success();
 
         assert_eq!(read(&temp.path().join("after.toml")), CLEAN);
@@ -2181,13 +2202,16 @@ fn git_scopes_carry_spaces_non_ascii_and_newlines_in_names() {
         let mut command = formatter();
 
         command.current_dir(temp.path());
+
         match scope {
             ListedScope::Staged => {
                 git(temp.path(), &["add", "-A"]);
                 command.arg("--staged")
             }
+
             _ => command.args(["--since", "HEAD"]),
         };
+
         command.assert().success();
 
         for path in &paths {

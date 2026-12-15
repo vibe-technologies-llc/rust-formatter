@@ -847,6 +847,7 @@ fn no_config_ignores_the_toolchain_file() {
 fn a_toolchain_file_with_no_channel_is_ignored() {
     let temp = workspace("", "");
     let member = temp.path().join("member");
+
     for body in ["[toolchain]\ncomponents = [\"rustfmt\"]\n", "= = =\n", "\n"] {
         fs::write(temp.path().join("rust-toolchain.toml"), body).unwrap();
 
@@ -929,15 +930,19 @@ impl Spelled {
         if let Some(width) = self.max_width {
             lines.push(format!("toml-max-width = {width}\n"));
         }
+
         if !self.excludes.is_empty() {
             lines.push(format!("exclude = {}\n", Self::array(&self.excludes)));
         }
+
         if !self.unsets.is_empty() {
             lines.push(format!("unset-config = {}\n", Self::array(&self.unsets)));
         }
+
         if let Some(edition) = self.edition {
             lines.push(format!("edition = \"{edition}\"\n"));
         }
+
         if !self.config.is_empty() {
             lines.push(format!("config = {}\n", self.inline_config()));
         }
@@ -950,15 +955,19 @@ impl Spelled {
         if let Some(width) = self.max_width {
             variables.push(("RUST_FORMATTER_TOML_MAX_WIDTH", width.to_string()));
         }
+
         if !self.excludes.is_empty() {
             variables.push(("RUST_FORMATTER_EXCLUDE", Self::array(&self.excludes)));
         }
+
         if !self.unsets.is_empty() {
             variables.push(("RUST_FORMATTER_UNSET_CONFIG", Self::array(&self.unsets)));
         }
+
         if let Some(edition) = self.edition {
             variables.push(("RUST_FORMATTER_EDITION", edition.to_string()));
         }
+
         if !self.config.is_empty() {
             variables.push(("RUST_FORMATTER_CONFIG", self.inline_config()));
         }
@@ -971,6 +980,7 @@ impl Spelled {
         if let Some(width) = self.max_width {
             args.push(format!("--toml-max-width={width}"));
         }
+
         args.extend(
             self.excludes
                 .iter()
@@ -981,9 +991,11 @@ impl Spelled {
                 .iter()
                 .map(|key| format!("--unset-config={key}")),
         );
+
         if let Some(edition) = self.edition {
             args.push(format!("--edition={edition}"));
         }
+
         args.extend(
             self.config
                 .iter()
@@ -1013,6 +1025,7 @@ impl Layered {
 
         fs::create_dir_all(&member).unwrap();
         fs::write(member.join("loose.toml"), "key = 1\n").unwrap();
+
         for (layer, entries) in layers {
             let spelled = Spelled::of(entries);
 
@@ -1021,23 +1034,28 @@ impl Layered {
                     workspace_table =
                         format!("\n[workspace.metadata.rust-formatter]\n{}", spelled.table());
                 }
+
                 Layer::PackageMetadata => {
                     package_table =
                         format!("\n[package.metadata.rust-formatter]\n{}", spelled.table());
                 }
+
                 Layer::File => {
                     fs::write(member.join("rust-formatter.toml"), spelled.table()).unwrap();
                 }
+
                 Layer::ConfigFile => {
                     let path = root.path().join("override.toml");
 
                     fs::write(&path, spelled.table()).unwrap();
                     args.push(format!("--config-file={}", path.display()));
                 }
+
                 Layer::Environment => variables = spelled.variables(),
                 Layer::CommandLine => args.extend(spelled.args()),
             }
         }
+
         fs::write(
             root.path().join("Cargo.toml"),
             format!("[workspace]\nmembers = [\"member\"]\n{workspace_table}"),

@@ -49,11 +49,13 @@ fn push_target_details(out: &mut String, target: &TargetKind) {
 
             let _ = writeln!(out, "manifest: {}", manifest_path.display());
         }
+
         TargetKind::SingleFile(path) => {
             out.push_str("target: file\n");
 
             let _ = writeln!(out, "path: {}", path.display());
         }
+
         TargetKind::FileList {
             rust_files,
             toml_files,
@@ -65,8 +67,10 @@ fn push_target_details(out: &mut String, target: &TargetKind) {
             if !toml_files.is_empty() {
                 let _ = writeln!(out, "toml files: {}", toml_files.len());
             }
+
             push_file_rows(out, rust_files);
         }
+
         TargetKind::LooseDirectory {
             root_dir,
             files,
@@ -80,6 +84,7 @@ fn push_target_details(out: &mut String, target: &TargetKind) {
             if !toml_files.is_empty() {
                 let _ = writeln!(out, "toml files: {}", toml_files.len());
             }
+
             push_file_rows(out, files);
         }
     }
@@ -89,6 +94,7 @@ fn push_file_rows(out: &mut String, files: &[std::path::PathBuf]) {
     for file in files.iter().take(VERBOSE_FILE_LIMIT) {
         let _ = writeln!(out, "  {}", file.display());
     }
+
     if let Some(hidden) = files
         .len()
         .checked_sub(VERBOSE_FILE_LIMIT)
@@ -181,6 +187,7 @@ pub fn paint_verbose(text: &str, out: &mut impl Write) -> io::Result<()> {
             Some((key, rest)) if !key.starts_with([' ', '.']) => {
                 write!(out, "{KEY}{key}:{KEY:#}{rest}")?;
             }
+
             _ => out.write_all(line.as_bytes())?,
         }
     }
@@ -517,9 +524,11 @@ fn scalar_value(value: &toml_edit::Value) -> serde_json::Value {
             .map_or(serde_json::Value::Null, serde_json::Value::Number),
         toml_edit::Value::Boolean(flag) => serde_json::Value::Bool(*flag.value()),
         toml_edit::Value::Datetime(stamp) => serde_json::Value::String(stamp.value().to_string()),
+
         toml_edit::Value::Array(entries) => {
             serde_json::Value::Array(entries.iter().map(scalar_value).collect())
         }
+
         toml_edit::Value::InlineTable(table) => serde_json::Value::Object(
             table
                 .iter()
@@ -613,6 +622,7 @@ fn push_result_label(out: &mut String, result: &FormatResult, check: bool) {
 
     match result.targets.as_slice() {
         [target] => push_target_label(out, target),
+
         targets => {
             let _ = write!(
                 out,
@@ -634,6 +644,7 @@ fn push_error_label(out: &mut String, result: &FormatResult, check: bool) {
             out.push(' ');
             out.push_str(needs_formatting_suffix(result));
         }
+
         out.push_str(", ");
     }
 
@@ -645,9 +656,11 @@ fn push_target_label(out: &mut String, target: &TargetKind) {
         TargetKind::CargoProject { root_dir, .. } => {
             let _ = write!(out, "Cargo project {}", root_dir.display());
         }
+
         TargetKind::SingleFile(path) => {
             let _ = write!(out, "{}", path.display());
         }
+
         TargetKind::LooseDirectory {
             root_dir,
             files,
@@ -656,6 +669,7 @@ fn push_target_label(out: &mut String, target: &TargetKind) {
             let total = files.len() + toml_files.len();
             let _ = write!(out, "{} in {}", count(total, "file"), root_dir.display());
         }
+
         TargetKind::FileList {
             rust_files,
             toml_files,

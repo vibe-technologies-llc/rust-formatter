@@ -84,6 +84,7 @@ pub(crate) fn normalize_lexically(path: &Path) -> PathBuf {
                 Some(Component::Normal(_)) => {
                     out.pop();
                 }
+
                 Some(Component::RootDir | Component::Prefix(_)) => {}
                 _ => out.push(".."),
             },
@@ -119,10 +120,12 @@ pub(crate) fn simplify_path(path: PathBuf) -> PathBuf {
         use std::path::{Component, Prefix};
 
         let mut components = path.components();
+
         if let Some(Component::Prefix(prefix)) = components.next()
             && let Prefix::VerbatimDisk(letter) = prefix.kind()
         {
             let rest = components.as_path();
+
             if rest
                 .components()
                 .all(|component| matches!(component, Component::RootDir | Component::Normal(_)))
@@ -191,6 +194,7 @@ pub fn detect_target_with(
             None => Err(Error::NoFormattableFilesFound(canonical)),
         };
     }
+
     errors.extend(walk.errors);
 
     Ok(TargetKind::LooseDirectory {
@@ -308,7 +312,9 @@ pub(crate) fn bounded_ancestors<'a, 'b>(
             {
                 return false;
             }
+
             past_start = true;
+
             if boundary.stop_at_git && dir.join(".git").exists() {
                 done = true;
             }
@@ -393,6 +399,7 @@ pub fn workspace_root(manifest_path: &Path) -> PathBuf {
 
     if let Some(explicit) = package_workspace_dir(manifest_path) {
         let workspace_manifest = explicit.join("Cargo.toml");
+
         if workspace_manifest.is_file()
             && let Ok(source) = fs::read_to_string(&workspace_manifest)
             && let Ok(doc) = source.parse::<toml_edit::DocumentMut>()
@@ -413,6 +420,7 @@ pub fn workspace_root(manifest_path: &Path) -> PathBuf {
         if !manifest.is_file() {
             continue;
         }
+
         if let Ok(source) = fs::read_to_string(&manifest)
             && let Ok(doc) = source.parse::<toml_edit::DocumentMut>()
             && let Some(workspace) = doc.get("workspace").and_then(toml_edit::Item::as_table)
@@ -420,6 +428,7 @@ pub fn workspace_root(manifest_path: &Path) -> PathBuf {
             if dir == start || is_workspace_member(dir, start, workspace) {
                 return canonical_dir(dir);
             }
+
             return canonical_dir(start);
         }
     }
@@ -482,6 +491,7 @@ pub fn workspace_member_dirs(workspace_root: &Path) -> Vec<PathBuf> {
         if dir == workspace_root {
             continue;
         }
+
         if is_workspace_member(workspace_root, dir, workspace) {
             members.push(canonical_dir(dir));
         }
@@ -513,6 +523,7 @@ fn is_workspace_member(workspace_dir: &Path, pkg_dir: &Path, workspace: &toml_ed
     if matches_workspace_patterns(workspace_dir, pkg_dir, &exclude) {
         return false;
     }
+
     if members.is_empty() {
         return pkg_dir == workspace_dir;
     }
@@ -560,6 +571,7 @@ fn one_member_pattern_matches(workspace_dir: &Path, pkg_dir: &Path, pattern: &st
 
         push_glob_segment(&mut absolute, &globset::escape(&text));
     }
+
     for component in Path::new(pattern).components() {
         let text = component.as_os_str().to_string_lossy().replace('\\', "/");
         match text.as_str() {
@@ -581,9 +593,11 @@ fn push_glob_segment(out: &mut String, segment: &str) {
         out.push('/');
         return;
     }
+
     if !out.is_empty() && !out.ends_with('/') {
         out.push('/');
     }
+
     out.push_str(segment);
 }
 
@@ -665,10 +679,13 @@ impl<'a> WorkspaceScope<'a> {
                 in_scope = known;
                 break;
             }
+
             walked.push(dir);
+
             if dir == self.workspace_root {
                 break;
             }
+
             if dir.join("Cargo.toml").is_file() {
                 in_scope = self.member_dirs.iter().any(|member| member == dir);
                 break;
@@ -740,14 +757,17 @@ impl DirGate<'_> {
         if name == ".git" {
             return true;
         }
+
         if self.prune_dirs.iter().any(|pruned| pruned == path) {
             return true;
         }
+
         if cargo_config::is_named_build_dir(path, name, self.build_dirs)
             || cargo_config::is_vendor_dir(path, name)
         {
             return true;
         }
+
         if !self.hidden && is_dot_name(name) {
             if !ALLOWED_HIDDEN_DIRS.iter().any(|allowed| name == *allowed) {
                 return true;
@@ -845,6 +865,7 @@ pub fn collect(
         .hidden(false)
         .require_git(false)
         .overrides(overrides);
+
     if selector.no_ignore() {
         builder
             .ignore(false)
@@ -855,14 +876,17 @@ pub fn collect(
     } else {
         builder.git_ignore(true).git_global(true).git_exclude(true);
     }
+
     for path in selector.ignore_paths() {
         if let Some(err) = builder.add_ignore(path) {
             return Err(Error::io(path, io::Error::other(err.to_string())));
         }
     }
+
     if apply_depth {
         builder.max_depth(selector.max_depth());
     }
+
     builder.threads(selector.threads());
 
     let collected = Mutex::new(Vec::new());
@@ -977,9 +1001,11 @@ impl ListScope {
         if named.iter().any(|name| name == path) {
             return Some(kind);
         }
+
         if !self.hidden && path.file_name().is_some_and(hides_entry) {
             return None;
         }
+
         if self.ignored(path, false) {
             return None;
         }
@@ -1018,6 +1044,7 @@ impl ListScope {
         if let Some(name) = nearest_named {
             return Some(name.clone());
         }
+
         if path.starts_with(&self.root) {
             return Some(self.root.clone());
         }
@@ -1034,6 +1061,7 @@ impl ListScope {
 
         for component in relative.components() {
             current.push(component);
+
             if self.prunes_dir(&current) {
                 return true;
             }
@@ -1131,8 +1159,10 @@ impl ParallelVisitor for Visitor<'_> {
             if entry.depth() > 0 && self.scope.prunes_dir(entry.path(), entry.file_name()) {
                 return WalkState::Skip;
             }
+
             return WalkState::Continue;
         }
+
         if kind.is_some_and(|kind| kind.is_symlink()) || !kind.is_some_and(|kind| kind.is_file()) {
             return WalkState::Continue;
         }
@@ -1169,9 +1199,11 @@ fn walk_error_path(err: &ignore::Error) -> Option<&Path> {
     match err {
         ignore::Error::WithPath { path, .. } => Some(path),
         ignore::Error::Loop { child, .. } => Some(child),
+
         ignore::Error::WithDepth { err, .. } | ignore::Error::WithLineNumber { err, .. } => {
             walk_error_path(err)
         }
+
         _ => None,
     }
 }
@@ -1241,6 +1273,7 @@ mod tests {
             TargetKind::CargoProject { manifest_path, .. } => {
                 assert_eq!(manifest_path, canonical(&cargo_toml));
             }
+
             _ => panic!("Expected CargoProject"),
         }
     }
@@ -1258,6 +1291,7 @@ mod tests {
                 assert_eq!(files.len(), 1);
                 assert_eq!(files[0], canonical(&file1));
             }
+
             _ => panic!("Expected LooseDirectory"),
         }
     }
@@ -1281,6 +1315,7 @@ mod tests {
                 assert_eq!(toml_files.len(), 1);
                 assert_eq!(toml_files[0], canonical(&toml));
             }
+
             _ => panic!("Expected LooseDirectory"),
         }
     }
@@ -1297,6 +1332,7 @@ mod tests {
             TargetKind::SingleFile(path) => {
                 assert_eq!(path, canonical(&file));
             }
+
             _ => panic!("Expected SingleFile"),
         }
     }
@@ -1612,6 +1648,7 @@ mod tests {
             let nested = temp.path().join(format!("d{dir}")).join("inner");
 
             fs::create_dir_all(&nested).unwrap();
+
             for file in 0..12 {
                 fs::write(nested.join(format!("f{file}.rs")), "fn f() {}\n").unwrap();
             }

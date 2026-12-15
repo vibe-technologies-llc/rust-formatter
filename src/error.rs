@@ -534,9 +534,11 @@ impl Error {
                 site,
                 unknown_setting_text(found, suggestion.as_deref()),
             ),
+
             Self::InvalidSetting { path, site, source } => {
                 located("invalid-setting", path, site, source.message().to_string())
             }
+
             Self::SettingOutOfRange {
                 path,
                 site,
@@ -567,9 +569,11 @@ impl Error {
             Self::StagedContentConverted { path } => at("staged-content-converted", path),
             Self::StdinIsATerminal => plain("stdin-is-a-terminal"),
             Self::ThreadPanicked { .. } => plain("thread-panicked"),
+
             Self::FormatPanicked { path, message } => {
                 attached("format-panicked", path, format!("panicked: {message}"))
             }
+
             Self::PreviewNotSingleFile { .. } => plain("preview-not-single-file"),
             Self::ChangedDuringRun { path } => at("changed-during-run", path),
             Self::ReadOnly { path } => at("read-only", path),

@@ -116,17 +116,21 @@ impl fmt::Display for Violation {
         match self {
             Self::FormatFailed(err) | Self::OutputDoesNotParse(err) => write!(f, "{err}"),
             Self::ValueTreeChanged { before, after } => write!(f, "{before:?}\n  ->\n{after:?}"),
+
             Self::SpellingChanged { before, after }
             | Self::CommentsChanged { before, after }
             | Self::RegionChanged { before, after } => {
                 write!(f, "expected {before:?}\n  actual {after:?}")
             }
+
             Self::NotIdempotent { once, twice } => {
                 write!(f, "first pass:\n{once}\nsecond pass:\n{twice}")
             }
+
             Self::CommentMoved(Unmatched { expected, actual }) => {
                 write!(f, "expected {expected:?}\n  actual {actual:?}")
             }
+
             Self::NotLeftAsWritten { written, output } => {
                 write!(f, "expected\n{written}\n  actual\n{output}")
             }
@@ -294,6 +298,7 @@ fn collapse_in_inline(table: &mut InlineTable, scope: Scope) {
             *value = version;
             continue;
         }
+
         if let Value::InlineTable(inner) = value {
             collapse_in_inline(inner, child);
         }

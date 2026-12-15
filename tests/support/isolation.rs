@@ -61,11 +61,13 @@ pub fn isolate(command: &mut Command) -> &mut Command {
     let root = sandbox().root.path();
 
     command.env_clear();
+
     for name in PASSED_THROUGH {
         if let Some(value) = env::var_os(name) {
             command.env(name, value);
         }
     }
+
     if let Some(rustup_home) = &sandbox().rustup_home {
         command.env("RUSTUP_HOME", rustup_home);
     }

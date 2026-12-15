@@ -453,6 +453,7 @@ mod tests {
     fn pools_match_repeat() {
         for unit in ["    ", "  ", "\t", ""] {
             let indent = TomlIndent::new(unit);
+
             for level in [0, 1, 4, 16, 17, 64, 65] {
                 assert_eq!(indent.text(level).as_ref(), unit.repeat(level), "{unit:?}");
                 assert_eq!(

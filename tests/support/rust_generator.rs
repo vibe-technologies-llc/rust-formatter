@@ -162,6 +162,7 @@ impl Source {
             out.push_str(&attribute.render(false));
             out.push('\n');
         }
+
         for item in &self.items {
             blank_lines(&mut out, item.blank_before);
             item.node.render(&mut out, 0, false);
@@ -175,6 +176,7 @@ impl Attribute {
         let gap = if skipped { ",  " } else { ", " };
         match self {
             Self::Derive(paths) => format!("[derive({})]", paths.join(gap)),
+
             Self::Lint {
                 level,
                 lints,
@@ -187,6 +189,7 @@ impl Attribute {
                 };
                 format!("[{level}({}{reason})]", lints.join(gap))
             }
+
             Self::Plain(text) => format!("[{text}]"),
             Self::Skip => "[rustfmt::skip]".to_owned(),
         }
@@ -200,13 +203,16 @@ impl Prefix {
 
     fn render(&self, out: &mut String, depth: usize, skipped: bool) {
         indent(out, depth);
+
         match self {
             Self::Attribute(attribute) => {
                 out.push('#');
                 out.push_str(&attribute.render(skipped));
             }
+
             Self::Comment(kind, text) => out.push_str(&comment(*kind, text)),
         }
+
         out.push('\n');
     }
 }
@@ -217,6 +223,7 @@ impl Block {
             blank_lines(out, stmt.blank_before);
             stmt.node.render(out, depth, skipped);
         }
+
         if let Some(tail) = &self.tail {
             indent(out, depth);
             out.push_str(&tail.join(if skipped { "  +  " } else { " + " }));
@@ -239,6 +246,7 @@ impl Statement {
         for prefix in &self.prefix {
             prefix.render(out, depth, skipped);
         }
+
         indent(out, depth);
 
         let single_line = self.kind.render(out, depth, skipped);
@@ -247,6 +255,7 @@ impl Statement {
             out.push_str(" // ");
             out.push_str(text);
         }
+
         out.push('\n');
     }
 }
@@ -268,22 +277,27 @@ impl StatementKind {
                 out.push(';');
                 single_line
             }
+
             Self::Assert(name, args) => {
                 let _ = write!(out, "{name}!{};", arguments(args, skipped));
                 true
             }
+
             Self::Call(callee, args) => {
                 let _ = write!(out, "{callee}{};", arguments(args, skipped));
                 true
             }
+
             Self::Method(receiver, method, args) => {
                 let _ = write!(out, "{receiver}.{method}{};", arguments(args, skipped));
                 true
             }
+
             Self::Assign(target, value) => {
                 let _ = write!(out, "{target} = {value};");
                 true
             }
+
             Self::Print(args) => {
                 let mut all = vec!["\"{}\""];
 
@@ -292,6 +306,7 @@ impl StatementKind {
                 let _ = write!(out, "println!{};", arguments(&all, skipped));
                 true
             }
+
             Self::If {
                 condition,
                 then,
@@ -300,12 +315,14 @@ impl StatementKind {
                 let _ = write!(out, "if {condition} ");
 
                 then.render_braced(out, depth, skipped);
+
                 if let Some(otherwise) = otherwise {
                     out.push_str(" else ");
                     otherwise.render_braced(out, depth, skipped);
                 }
                 false
             }
+
             Self::ForEach(receiver, body) => {
                 let _ = write!(out, "{receiver}.iter().for_each(|item| ");
 
@@ -313,20 +330,25 @@ impl StatementKind {
                 out.push_str(");");
                 false
             }
+
             Self::Use(path) => {
                 let _ = write!(out, "use {path};");
                 true
             }
+
             Self::Macro(body) => {
                 out.push_str("m! {\n");
+
                 for stmt in body {
                     blank_lines(out, stmt.blank_before);
                     stmt.node.render(out, depth + 1, skipped);
                 }
+
                 indent(out, depth);
                 out.push('}');
                 false
             }
+
             Self::Comment(kind, text) => {
                 out.push_str(&comment(*kind, text));
                 false
@@ -342,21 +364,26 @@ impl Init {
                 let _ = write!(out, "{callee}{}", arguments(args, skipped));
                 true
             }
+
             Self::Method(receiver, method, args) => {
                 let _ = write!(out, "{receiver}.{method}{}", arguments(args, skipped));
                 true
             }
+
             Self::Literal(value) => {
                 out.push_str(&value.to_string());
                 true
             }
+
             Self::Block { skip, block } => {
                 if *skip {
                     out.push_str("#[rustfmt::skip] ");
                 }
+
                 block.render_braced(out, depth, skipped || *skip);
                 false
             }
+
             Self::Closure(block) => {
                 out.push_str("|| ");
                 block.render_braced(out, depth, skipped);
@@ -375,46 +402,57 @@ impl Item {
                 for line in prefix {
                     line.render(out, depth, skipped);
                 }
+
                 indent(out, depth);
                 out.push_str("fn f() ");
                 body.render_braced(out, depth, skipped);
                 out.push('\n');
             }
+
             Self::Struct { prefix, fields } => {
                 let skipped = skipped || prefix.iter().any(Prefix::is_skip);
 
                 for line in prefix {
                     line.render(out, depth, skipped);
                 }
+
                 indent(out, depth);
                 out.push_str("struct S {\n");
+
                 for field in fields {
                     indent(out, depth + 1);
 
                     let _ = writeln!(out, "{field}: u8,");
                 }
+
                 indent(out, depth);
                 out.push_str("}\n");
             }
+
             Self::Impl(methods) => {
                 indent(out, depth);
                 out.push_str("impl S {\n");
+
                 for method in methods {
                     blank_lines(out, method.blank_before);
                     method.node.render(out, depth + 1, skipped);
                 }
+
                 indent(out, depth);
                 out.push_str("}\n");
             }
+
             Self::MacroRules(body) => {
                 indent(out, depth);
                 out.push_str("macro_rules! m {\n");
                 indent(out, depth + 1);
                 out.push_str("() => {\n");
+
                 for stmt in body {
                     blank_lines(out, stmt.blank_before);
                     stmt.node.render(out, depth + 2, skipped);
                 }
+
                 indent(out, depth + 1);
                 out.push_str("};\n");
                 indent(out, depth);

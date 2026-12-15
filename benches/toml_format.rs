@@ -35,6 +35,7 @@ fn manifest(packages: usize) -> String {
 
     out.push_str("[package]\nname = \"bench\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n");
     out.push_str("[dependencies]\n");
+
     for index in 0..packages {
         let _ = writeln!(
             out,
@@ -42,7 +43,9 @@ fn manifest(packages: usize) -> String {
              optional = true }}"
         );
     }
+
     out.push_str("\n[features]\n");
+
     for index in 0..packages / 4 {
         let _ = writeln!(
             out,
@@ -84,6 +87,7 @@ fn documents(c: &mut Criterion) {
     let mut group = c.benchmark_group("format_toml/fixtures");
 
     group.throughput(Throughput::Bytes(bytes as u64));
+
     for (name, style) in styles() {
         group.bench_with_input(BenchmarkId::from_parameter(name), &style, |b, style| {
             b.iter(|| {
@@ -93,6 +97,7 @@ fn documents(c: &mut Criterion) {
             });
         });
     }
+
     group.finish();
 }
 

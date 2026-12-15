@@ -96,6 +96,7 @@ fn becomes(path: &PathBuf, expected: &str) -> bool {
         if fs::read_to_string(path).is_ok_and(|body| body == expected) {
             return true;
         }
+
         thread::sleep(POLL);
     }
     false
@@ -108,6 +109,7 @@ fn eventually(mut condition: impl FnMut() -> bool) -> bool {
         if condition() {
             return true;
         }
+
         thread::sleep(POLL);
     }
     false

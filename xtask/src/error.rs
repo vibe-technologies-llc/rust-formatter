@@ -69,6 +69,7 @@ impl Error {
             Self::CorpusMissing { .. } | Self::NothingSampled { .. } | Self::NotLoose { .. } => {
                 UNAVAILABLE
             }
+
             _ => BROKEN,
         }
     }

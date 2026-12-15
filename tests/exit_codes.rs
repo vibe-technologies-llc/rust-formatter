@@ -236,6 +236,7 @@ fn the_library_entry_point_agrees_with_the_binary_path() {
     let (code, _) = run_capture(&options(via_run.path()));
 
     assert_eq!(result.process_exit_code(), code);
+
     for (name, _) in bodies {
         assert_eq!(
             fs::read_to_string(via_format.path().join(name)).unwrap(),

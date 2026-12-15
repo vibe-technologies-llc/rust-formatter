@@ -13,10 +13,12 @@ pub fn files_with_suffix(root: &Path, suffix: &str, max_depth: usize) -> Result<
 
     for entry in WalkDir::new(root).max_depth(max_depth) {
         let entry = entry.map_err(Error::walk(root))?;
+
         if entry.file_type().is_file() && entry.file_name().to_string_lossy().ends_with(suffix) {
             files.push(entry.into_path());
         }
     }
+
     files.sort();
     Ok(files)
 }
@@ -26,10 +28,12 @@ pub fn directories_at_depth(root: &Path, depth: usize) -> Result<Vec<PathBuf>> {
 
     for entry in WalkDir::new(root).min_depth(depth).max_depth(depth) {
         let entry = entry.map_err(Error::walk(root))?;
+
         if entry.file_type().is_dir() {
             directories.push(entry.into_path());
         }
     }
+
     directories.sort();
     Ok(directories)
 }
@@ -88,9 +92,11 @@ pub fn differences(left: &Path, right: &Path) -> Result<Vec<String>> {
                 left.display(),
                 relative.display()
             )),
+
             Some(right_path) => {
                 let left_bytes = fs::read(left_path).map_err(Error::io(left_path))?;
                 let right_bytes = fs::read(right_path).map_err(Error::io(right_path))?;
+
                 if left_bytes != right_bytes {
                     differences.push(format!(
                         "{} and {} differ",
@@ -101,6 +107,7 @@ pub fn differences(left: &Path, right: &Path) -> Result<Vec<String>> {
             }
         }
     }
+
     for relative in right_files
         .keys()
         .filter(|relative| !left_files.contains_key(*relative))

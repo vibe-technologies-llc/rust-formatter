@@ -22,10 +22,12 @@ pub fn region_spans(src: &str) -> Vec<Range<usize>> {
     for (at, body) in comment_offsets(src) {
         match (marker(body), open) {
             (Some(Marker::Off), None) => open = Some(line_start(src, at)),
+
             (Some(Marker::On), Some(start)) => {
                 out.push(start..line_end(src, at));
                 open = None;
             }
+
             _ => {}
         }
     }
@@ -84,8 +86,10 @@ fn comment_offsets(src: &str) -> Vec<(usize, &str)> {
                 while i < bytes.len() && bytes[i] != b'\n' {
                     i += 1;
                 }
+
                 out.push((start, src[start + 1..i].trim_end_matches('\r')));
             }
+
             b'"' | b'\'' => i = super::comments::skip_string(bytes, i),
             _ => i += 1,
         }

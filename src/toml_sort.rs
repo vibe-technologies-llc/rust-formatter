@@ -109,11 +109,13 @@ fn walk(
                     walk_value(value, section, name, source, style, false);
                 }
             }
+
             Item::Table(child) => {
                 let child_section = descend(section, name, false);
 
                 walk(child, child_section, source, style, guard.child(name, 0));
             }
+
             Item::ArrayOfTables(children) => {
                 if style.sort_targets
                     && section == Section::Root
@@ -124,6 +126,7 @@ fn walk(
                 }
 
                 let child_section = descend(section, name, true);
+
                 for (index, child) in children.iter_mut().enumerate() {
                     walk(
                         child,
@@ -134,6 +137,7 @@ fn walk(
                     );
                 }
             }
+
             Item::None => {}
         }
     }
@@ -161,20 +165,24 @@ fn walk_value(
             {
                 reorder_inline(table, rule);
             }
+
             for (key, child) in table.iter_mut() {
                 let child_name = key.get().to_owned();
 
                 walk_value(child, inner, &child_name, source, style, commented);
             }
         }
+
         Value::Array(array) => {
             if style.sort_arrays && sortable_array(section, name) {
                 sort_array(array, source);
             }
+
             for element in array.iter_mut() {
                 walk_value(element, Section::Other, "", source, style, false);
             }
         }
+
         _ => {}
     }
 }
@@ -209,9 +217,11 @@ fn descend(section: Section, name: &str, array_of_tables: bool) -> Section {
         (Section::Root, "target") if !array_of_tables => Section::Target,
         (Section::Target, _) if !array_of_tables => Section::TargetCfg,
         (Section::Root | Section::TargetCfg, name) if is_deps_section(name) => Section::Deps,
+
         (Section::Workspace, "dependencies") | (Section::Root, "replace") | (Section::Patch, _) => {
             Section::Deps
         }
+
         (Section::Deps, _) => Section::DepEntry,
         _ => Section::Other,
     }
@@ -316,6 +326,7 @@ fn reorder(
             );
         }
     }
+
     slots.sort_by_key(|(position, _)| *position);
 
     let mut taken = Vec::with_capacity(names.len());
@@ -327,6 +338,7 @@ fn reorder(
 
         taken.push(entry);
     }
+
     for (key, item) in taken {
         table.insert_formatted(&key, item);
     }
@@ -409,7 +421,9 @@ fn plan<'n>(
                     pinned.push(at);
                 }
             }
+
             Some(Crossing::Cut(at)) => cuts.push(at),
+
             None => {
                 let walls = bounds.walls();
 
@@ -422,6 +436,7 @@ fn plan<'n>(
                             handoffs,
                         };
                     }
+
                     Err(at) => seams[at] = None,
                 }
             }
@@ -589,6 +604,7 @@ fn handoffs_of(
 
         let receiver = match seam.placement {
             Placement::Body => first_body_line(name, item),
+
             Placement::Header => {
                 header_receiver(&entries, walls, &seam.line, &order[..at], (name, item))
             }
@@ -682,14 +698,17 @@ fn collect_header_lines(
 
     for (index, table) in tables.into_iter().enumerate() {
         path.push((Box::from(name), index));
+
         if !table.is_dotted()
             && let Some(position) = table.position()
         {
             out.push((position, path.clone()));
         }
+
         for (name, item) in table {
             collect_header_lines(name, item, path, out);
         }
+
         path.pop();
     }
 }
@@ -717,6 +736,7 @@ fn run_order(
                 open = false;
                 continue;
             }
+
             if own != placement {
                 continue;
             }
@@ -755,11 +775,13 @@ fn first_line_prefix(table: &Table, name: &str, source: &str) -> Option<String> 
 
     match item {
         Item::Value(_) => Some(raw_to_str(key.leaf_decor().prefix(), source).into_owned()),
+
         Item::Table(child) if child.is_dotted() => {
             let (first, _) = child.iter().next()?;
 
             first_line_prefix(child, first, source)
         }
+
         Item::Table(_) | Item::ArrayOfTables(_) => first_header(item)
             .map(|header| raw_to_str(header.decor().prefix(), source).into_owned()),
         Item::None => None,
@@ -780,11 +802,13 @@ fn first_position(item: &Item) -> Option<isize> {
 fn collect_headers<'a>(item: &'a Item, out: &mut Vec<&'a Table>) {
     match item {
         Item::Table(table) => collect_subtree_headers(table, out),
+
         Item::ArrayOfTables(tables) => {
             for table in tables {
                 collect_subtree_headers(table, out);
             }
         }
+
         Item::Value(_) | Item::None => {}
     }
 }
@@ -793,6 +817,7 @@ fn collect_subtree_headers<'a>(table: &'a Table, out: &mut Vec<&'a Table>) {
     if !table.is_dotted() && table.position().is_some() {
         out.push(table);
     }
+
     for (_, item) in table {
         collect_headers(item, out);
     }
@@ -821,6 +846,7 @@ fn reorder_inline(table: &mut InlineTable, rule: Rule) {
 
         taken.push(entry);
     }
+
     for (key, value) in taken {
         table.insert_formatted(&key, value);
     }
@@ -843,6 +869,7 @@ fn sort_array(array: &mut Array, source: &str) {
     }
 
     let mut taken: Vec<Option<Value>> = (0..array.len()).map(|_| Some(array.remove(0))).collect();
+
     for &index in &order {
         let value = taken[index].take().expect("each index is used once");
 
@@ -885,6 +912,7 @@ fn sort_target_array(children: &mut ArrayOfTables, source: &str) {
     for child in children.iter_mut() {
         take_subtree_slots(child, source, head, 0, &mut slots);
     }
+
     slots.sort_by_key(|(position, _)| *position);
 
     let mut taken: Vec<Option<Table>> = (0..children.len())
@@ -896,6 +924,7 @@ fn sort_target_array(children: &mut ArrayOfTables, source: &str) {
     }
 
     let mut slots = slots.into_iter();
+
     for child in children.iter_mut() {
         assign_subtree_slots(child, source, &mut slots);
     }
@@ -912,11 +941,13 @@ fn take_slots(
 ) {
     match item {
         Item::Table(table) => take_subtree_slots(table, source, head, seam, out),
+
         Item::ArrayOfTables(tables) => {
             for table in tables.iter_mut() {
                 take_subtree_slots(table, source, head, seam, out);
             }
         }
+
         Item::Value(_) | Item::None => {}
     }
 }
@@ -935,6 +966,7 @@ fn take_subtree_slots(
 
         out.push((position, anchored));
     }
+
     for (_, item) in table.iter_mut() {
         take_slots(item, source, head, seam, out);
     }
@@ -943,11 +975,13 @@ fn take_subtree_slots(
 fn assign_slots(item: &mut Item, source: &str, slots: &mut impl Iterator<Item = Slot>) {
     match item {
         Item::Table(table) => assign_subtree_slots(table, source, slots),
+
         Item::ArrayOfTables(tables) => {
             for table in tables.iter_mut() {
                 assign_subtree_slots(table, source, slots);
             }
         }
+
         Item::Value(_) | Item::None => {}
     }
 }
@@ -960,6 +994,7 @@ fn assign_subtree_slots(table: &mut Table, source: &str, slots: &mut impl Iterat
         table.set_position(Some(position));
         set_leading_blanks(table.decor_mut(), source, &blank);
     }
+
     for (_, item) in table.iter_mut() {
         assign_slots(item, source, slots);
     }
@@ -999,11 +1034,13 @@ fn take_line_blanks(
             mem::take(head),
             seam,
         )),
+
         Item::Table(child) if child.is_dotted() => {
             for (key, item) in child.iter_mut() {
                 take_line_blanks(key, item, source, head, seam, out);
             }
         }
+
         Item::Table(_) | Item::ArrayOfTables(_) | Item::None => {}
     }
 }
@@ -1024,6 +1061,7 @@ fn set_body_blanks(
                     set_leading_blanks(key.leaf_decor_mut(), source, &blank);
                 }
             }
+
             Item::Table(child) if child.is_dotted() => set_body_blanks(child, source, &[], blanks),
             _ => {}
         }
@@ -1055,6 +1093,7 @@ fn split_detached(prefix: &str) -> (&str, &str) {
         {
             detached = newline + 1;
         }
+
         line_start = newline + 1;
     }
     prefix.split_at(detached)
@@ -1169,9 +1208,11 @@ mod tests {
         }
         match item {
             Item::Table(table) => table.iter().map(|(key, _)| key.to_owned()).collect(),
+
             Item::Value(Value::InlineTable(table)) => {
                 table.iter().map(|(key, _)| key.to_owned()).collect()
             }
+
             other => panic!("not a table: {other:?}"),
         }
     }
@@ -1210,6 +1251,7 @@ mod tests {
     #[test]
     fn every_rule_is_a_permutation_of_its_input() {
         let keys = ["b", "name", "a", "description", "version"];
+
         for rule in [
             Rule::Version,
             Rule::Known(PACKAGE_ORDER),
@@ -1391,6 +1433,7 @@ mod tests {
     #[test]
     fn every_dependency_section_is_reached() {
         let style = style(|style| style.sort_deps = true);
+
         for section in [
             "dependencies",
             "dev-dependencies",
@@ -1408,6 +1451,7 @@ mod tests {
     #[test]
     fn workspace_and_target_dependencies_are_dependency_sections() {
         let style = style(|style| style.sort_deps = true);
+
         for section in [
             "workspace.dependencies",
             "target.'cfg(unix)'.dependencies",

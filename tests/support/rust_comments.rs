@@ -55,6 +55,7 @@ pub fn comments(src: &str) -> Vec<Comment> {
             i = next;
             continue;
         }
+
         if bytes[i] == b'/' && i + 1 < bytes.len() {
             match bytes[i + 1] {
                 b'/' => {
@@ -63,9 +64,11 @@ pub fn comments(src: &str) -> Vec<Comment> {
                     while i < bytes.len() && bytes[i] != b'\n' {
                         i += 1;
                     }
+
                     out.push(line_comment(&src[start..i]));
                     continue;
                 }
+
                 b'*' => {
                     let (end, closed) = skip_block(bytes, i);
 
@@ -75,9 +78,11 @@ pub fn comments(src: &str) -> Vec<Comment> {
                     i = end;
                     continue;
                 }
+
                 _ => {}
             }
         }
+
         i += 1;
     }
     out
@@ -114,21 +119,25 @@ pub fn skip_regions(src: &str) -> Vec<String> {
             i = next;
             continue;
         }
+
         if bytes[i] == b'/' && i + 1 < bytes.len() && matches!(bytes[i + 1], b'/' | b'*') {
             i = skip_comment(bytes, i);
             continue;
         }
+
         if bytes[i] == b'#'
             && let Some((inner, after)) = attribute_at(bytes, i)
             && is_skip_attr(inner)
         {
             let item_start = skip_ws_comments_and_attrs(bytes, after);
+
             if let Some(item_end) = item_end(bytes, item_start) {
                 out.push(src[item_start..item_end].to_owned());
                 i = item_end;
                 continue;
             }
         }
+
         i += 1;
     }
     out
@@ -161,6 +170,7 @@ fn normalize_body(body: &str) -> String {
     for line in body.lines() {
         let trimmed = line.trim();
         let stripped = trimmed.strip_prefix('*').map_or(trimmed, str::trim_start);
+
         if !stripped.is_empty() {
             parts.push(stripped);
         }
@@ -187,9 +197,11 @@ fn skip_literal(bytes: &[u8], i: usize) -> Option<usize> {
     if i >= bytes.len() {
         return None;
     }
+
     if bytes[i] == b'\'' {
         return Some(skip_char_or_lifetime(bytes, i));
     }
+
     if !at_boundary(bytes, i) {
         return None;
     }
@@ -203,15 +215,19 @@ fn skip_literal(bytes: &[u8], i: usize) -> Option<usize> {
 
         return Some(skip_raw(bytes, start));
     }
+
     if rest.first() == Some(&b'b') || rest.first() == Some(&b'c') {
         if rest.len() > 1 && rest[1] == b'\'' {
             return Some(skip_char_or_lifetime(bytes, i + 1));
         }
+
         if rest.len() > 1 && rest[1] == b'"' {
             return Some(skip_cooked(bytes, i + 1));
         }
+
         return None;
     }
+
     if rest.first() == Some(&b'"') {
         return Some(skip_cooked(bytes, i));
     }
@@ -222,6 +238,7 @@ fn strip_raw_prefix(rest: &[u8]) -> Option<&[u8]> {
     if rest.starts_with(b"br") || rest.starts_with(b"cr") {
         return Some(&rest[2..]);
     }
+
     if rest.first() == Some(&b'r') {
         return Some(&rest[1..]);
     }
@@ -240,14 +257,17 @@ fn skip_cooked(bytes: &[u8], open: usize) -> usize {
             i += 1;
             continue;
         }
+
         if byte == b'\\' {
             escaped = true;
             i += 1;
             continue;
         }
+
         if byte == b'"' {
             return i + 1;
         }
+
         i += 1;
     }
     bytes.len()
@@ -261,10 +281,13 @@ fn skip_raw(bytes: &[u8], i: usize) -> usize {
         hashes += 1;
         j += 1;
     }
+
     if j >= bytes.len() || bytes[j] != b'"' {
         return i;
     }
+
     j += 1;
+
     while j < bytes.len() {
         if bytes[j] == b'"' {
             let mut k = 0;
@@ -272,10 +295,12 @@ fn skip_raw(bytes: &[u8], i: usize) -> usize {
             while j + 1 + k < bytes.len() && bytes[j + 1 + k] == b'#' && k < hashes {
                 k += 1;
             }
+
             if k == hashes {
                 return j + 1 + hashes;
             }
         }
+
         j += 1;
     }
     bytes.len()
@@ -287,15 +312,20 @@ fn skip_char_or_lifetime(bytes: &[u8], open: usize) -> usize {
     if i >= bytes.len() {
         return bytes.len();
     }
+
     if bytes[i] == b'\\' {
         i += 1;
+
         if i < bytes.len() && bytes[i] == b'u' {
             i += 1;
+
             if i < bytes.len() && bytes[i] == b'{' {
                 i += 1;
+
                 while i < bytes.len() && bytes[i] != b'}' {
                     i += 1;
                 }
+
                 if i < bytes.len() {
                     i += 1;
                 }
@@ -303,9 +333,11 @@ fn skip_char_or_lifetime(bytes: &[u8], open: usize) -> usize {
         } else if i < bytes.len() {
             i += 1;
         }
+
         if i < bytes.len() && bytes[i] == b'\'' {
             return i + 1;
         }
+
         return i;
     }
 
@@ -314,6 +346,7 @@ fn skip_char_or_lifetime(bytes: &[u8], open: usize) -> usize {
     if next < bytes.len() && bytes[next] == b'\'' {
         return next + 1;
     }
+
     while i < bytes.len() && is_ident_continue(bytes[i]) {
         i += 1;
     }
@@ -339,14 +372,18 @@ fn skip_block(bytes: &[u8], open: usize) -> (usize, bool) {
             i += 2;
             continue;
         }
+
         if bytes[i] == b'*' && bytes[i + 1] == b'/' {
             depth -= 1;
             i += 2;
+
             if depth == 0 {
                 return (i, true);
             }
+
             continue;
         }
+
         i += 1;
     }
     (bytes.len(), false)
@@ -359,6 +396,7 @@ fn skip_comment(bytes: &[u8], i: usize) -> usize {
         while j < bytes.len() && bytes[j] != b'\n' {
             j += 1;
         }
+
         return j;
     }
     skip_block(bytes, i).0
@@ -374,7 +412,9 @@ fn attribute_at(bytes: &[u8], i: usize) -> Option<(&str, usize)> {
     if j < bytes.len() && bytes[j] == b'!' {
         j += 1;
     }
+
     j = skip_ws(bytes, j);
+
     if j >= bytes.len() || bytes[j] != b'[' {
         return None;
     }
@@ -383,23 +423,29 @@ fn attribute_at(bytes: &[u8], i: usize) -> Option<(&str, usize)> {
     let mut depth = 1usize;
 
     j += 1;
+
     while j < bytes.len() {
         if let Some(next) = skip_literal(bytes, j) {
             j = next;
             continue;
         }
+
         match bytes[j] {
             b'[' => depth += 1,
+
             b']' => {
                 depth -= 1;
+
                 if depth == 0 {
                     let inner = std::str::from_utf8(&bytes[inner_start..j]).ok()?;
 
                     return Some((inner, j + 1));
                 }
             }
+
             _ => {}
         }
+
         j += 1;
     }
     None
@@ -420,10 +466,12 @@ fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
 fn skip_ws_comments_and_attrs(bytes: &[u8], mut i: usize) -> usize {
     loop {
         i = skip_ws(bytes, i);
+
         if i + 1 < bytes.len() && bytes[i] == b'/' && matches!(bytes[i + 1], b'/' | b'*') {
             i = skip_comment(bytes, i);
             continue;
         }
+
         if i < bytes.len()
             && bytes[i] == b'#'
             && let Some((inner, after)) = attribute_at(bytes, i)
@@ -431,9 +479,11 @@ fn skip_ws_comments_and_attrs(bytes: &[u8], mut i: usize) -> usize {
             if is_skip_attr(inner) {
                 return i;
             }
+
             i = after;
             continue;
         }
+
         return i;
     }
 }
@@ -443,10 +493,12 @@ fn else_follows(bytes: &[u8], from: usize) -> bool {
 
     loop {
         i = skip_ws(bytes, i);
+
         if i + 1 < bytes.len() && bytes[i] == b'/' && matches!(bytes[i + 1], b'/' | b'*') {
             i = skip_comment(bytes, i);
             continue;
         }
+
         break;
     }
 
@@ -473,35 +525,44 @@ fn item_end(bytes: &[u8], start: usize) -> Option<usize> {
             i = next;
             continue;
         }
+
         if bytes[i] == b'/' && i + 1 < bytes.len() && matches!(bytes[i + 1], b'/' | b'*') {
             i = skip_comment(bytes, i);
             continue;
         }
+
         match bytes[i] {
             b'(' => round += 1,
             b'[' => square += 1,
+
             b'{' => {
                 curly += 1;
                 seen_curly = true;
             }
+
             b')' if round == 0 => return trimmed_end(bytes, start, i),
             b']' if square == 0 => return trimmed_end(bytes, start, i),
             b'}' if curly == 0 => return trimmed_end(bytes, start, i),
             b')' => round -= 1,
             b']' => square -= 1,
+
             b'}' => {
                 curly -= 1;
+
                 if seen_curly && round == 0 && square == 0 && curly == 0 {
                     if else_follows(bytes, i + 1) {
                         i += 1;
                         continue;
                     }
+
                     return Some(i + 1);
                 }
             }
+
             b';' if round == 0 && square == 0 && curly == 0 => return Some(i + 1),
             _ => {}
         }
+
         i += 1;
     }
     None

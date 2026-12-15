@@ -57,12 +57,15 @@ impl fmt::Display for Broken {
             Self::UnparseableTouched { output } => {
                 write!(f, "the pass edited source syn cannot parse:\n{output}")
             }
+
             Self::OutputUnparseable { output } => {
                 write!(f, "the pass produced source syn cannot parse:\n{output}")
             }
+
             Self::NotIdempotent { once, twice } => {
                 write!(f, "not idempotent\n--- once\n{once}\n--- twice\n{twice}")
             }
+
             Self::TokensChanged {
                 at,
                 before,
@@ -183,6 +186,7 @@ fn without_shebang(source: &str) -> &str {
         Some(rest) if !rest.trim_start().starts_with('[') => {
             source.find('\n').map_or("", |end| &source[end..])
         }
+
         _ => source,
     }
 }
@@ -202,10 +206,13 @@ fn flatten(stream: TokenStream, pieces: &mut Vec<String>) {
                 close_run(&mut run, pieces);
                 pieces.push(rendered);
             }
+
             index = next;
             continue;
         }
+
         close_run(&mut run, pieces);
+
         match &trees[index] {
             TokenTree::Group(group) => {
                 let (open, close) = delimiters(group.delimiter());
@@ -214,10 +221,13 @@ fn flatten(stream: TokenStream, pieces: &mut Vec<String>) {
                 flatten(group.stream(), pieces);
                 pieces.push(close.to_owned());
             }
+
             tree => pieces.push(render_leaf(tree)),
         }
+
         index += 1;
     }
+
     close_run(&mut run, pieces);
 }
 
@@ -248,6 +258,7 @@ fn attribute_at(trees: &[TokenTree], index: usize) -> Option<(Attribute<'_>, usi
         TokenTree::Group(body) if body.delimiter() == Delimiter::Bracket => {
             Some((Attribute { inner, body }, at + 1))
         }
+
         _ => None,
     }
 }
@@ -279,6 +290,7 @@ fn canonical_attribute(attribute: &Attribute<'_>) -> String {
         {
             format!("{name}({})", sorted_elements(list.stream()).join(","))
         }
+
         _ => render_stream(attribute.body.stream()),
     };
     format!("{marker}{body}]")
@@ -290,6 +302,7 @@ fn sorted_elements(stream: TokenStream) -> Vec<String> {
     for tree in stream {
         match &tree {
             TokenTree::Punct(punct) if punct.as_char() == ',' => elements.push(String::new()),
+
             _ => {
                 if let Some(last) = elements.last_mut() {
                     last.push_str(&render_tree(&tree));
@@ -298,6 +311,7 @@ fn sorted_elements(stream: TokenStream) -> Vec<String> {
             }
         }
     }
+
     elements.retain(|element| !element.is_empty());
     elements.sort();
     elements
@@ -317,6 +331,7 @@ fn render_tree(tree: &TokenTree) -> String {
             let (open, close) = delimiters(group.delimiter());
             format!("{open}{}{close}", render_stream(group.stream()))
         }
+
         leaf => render_leaf(leaf),
     }
 }
@@ -326,6 +341,7 @@ fn render_leaf(tree: &TokenTree) -> String {
         TokenTree::Punct(punct) if punct.spacing() == Spacing::Joint => {
             format!("{}~", punct.as_char())
         }
+
         TokenTree::Punct(punct) => punct.as_char().to_string(),
         other => other.to_string(),
     }

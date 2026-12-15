@@ -389,6 +389,7 @@ fn a_linked_worktree_shares_the_hooks_directory() {
     let repo = repo!();
 
     fs::write(repo.path().join("a.toml"), "a = 1\n").unwrap();
+
     if repo.git(&["add", "a.toml"]).is_none() || repo.git(&["commit", "-qm", "one"]).is_none() {
         toolchain::skip("git could not make a commit");
         return;
@@ -457,6 +458,7 @@ fn the_installed_hook_formats_the_commit() {
         .success();
 
     fs::write(repo.path().join("a.toml"), "foo={path=\"x\"}\n").unwrap();
+
     if repo.git(&["add", "a.toml"]).is_none() {
         toolchain::skip("git could not stage");
         return;
@@ -498,6 +500,7 @@ fn the_checking_hook_aborts_the_commit() {
     let unformatted = "foo={path=\"x\"}\n";
 
     fs::write(repo.path().join("a.toml"), unformatted).unwrap();
+
     if repo.git(&["add", "a.toml"]).is_none() {
         toolchain::skip("git could not stage");
         return;
@@ -533,9 +536,11 @@ fn plant_edited(repo: &Repo, check: bool) -> String {
     let mut install = repo.formatter();
 
     install.args(["hook", "install"]);
+
     if check {
         install.arg("--check");
     }
+
     install.assert().success();
 
     let mut edited = fs::read_to_string(repo.hook()).unwrap();

@@ -244,10 +244,13 @@ impl Sweep {
         let pristine = toml.join("pristine");
 
         fs::create_dir_all(&pristine).map_err(Error::io(&pristine))?;
+
         for (index, file) in sample.iter().enumerate() {
             tree::copy_file(file, &pristine.join(format!("{:06}.toml", index + 1)))?;
         }
+
         note(format!("{} of {} files copied", sample.len(), all.len()));
+
         if sample.is_empty() {
             return Err(Error::NothingSampled {
                 corpus: corpus.to_owned(),
@@ -269,6 +272,7 @@ impl Sweep {
             say("Rust leg skipped (--no-rust)");
             return Ok(());
         }
+
         if !on_path("rustfmt") && !on_path("rustup") {
             say("Rust leg skipped (no rustfmt and no rustup)");
             return Ok(());
@@ -296,11 +300,13 @@ impl Sweep {
                 &[CHECKSUM],
             )?;
         }
+
         note(format!(
             "{} of {} crate directories copied",
             crates.len(),
             all.len()
         ));
+
         if crates.is_empty() {
             say("Rust leg skipped (no crate directories sampled)");
             return Ok(());
@@ -378,6 +384,7 @@ impl Sweep {
                 work: self.work.clone(),
             });
         }
+
         note("a loose directory, as the sweep needs");
         Ok(())
     }
@@ -535,6 +542,7 @@ fn remove_worktree(worktree: &Path) {
 
     match removal {
         Ok(status) if status.success() => {}
+
         Ok(status) => {
             eprintln!(
                 "could not remove the worktree at {}: git {status}",
@@ -542,6 +550,7 @@ fn remove_worktree(worktree: &Path) {
             );
             prune_worktrees();
         }
+
         Err(err) => {
             eprintln!(
                 "could not remove the worktree at {}: {err}",
@@ -568,6 +577,7 @@ fn git_worktree<const N: usize>(
         .arg(cargo::repo_root())
         .arg("worktree")
         .args(args);
+
     if let Some(worktree) = worktree {
         command.arg("--").arg(worktree);
     }

@@ -1218,6 +1218,7 @@ fn completions(shell: clap_complete::aot::Shell, out_dir: Option<&Path>) -> i32 
                 eprintln!("wrote {}", path.display());
                 0
             }
+
             Err(err) => fail(format!(
                 "could not write into {}: {err}",
                 directory.display()
@@ -1303,6 +1304,7 @@ fn hook_fallback() -> PathBuf {
         .is_some_and(|stem| stem == "cargo-rust-formatter")
     {
         let sibling = exe.with_file_name(format!("rust-formatter{}", std::env::consts::EXE_SUFFIX));
+
         if sibling.exists() {
             return sibling;
         }
@@ -1333,11 +1335,13 @@ fn install(cwd: &Path, check: bool, force: bool) -> i32 {
                 mode.name()
             );
         }
+
         Ok(hook::Installed::Forced) => {
             say!("saved the existing hook as {}", hook::BACKUP);
             say!("installed {path} (mode {})", mode.name());
             say!("falls back on {}", fallback.display());
         }
+
         Ok(hook::Installed::Upgraded { version, mode: had }) => {
             say!(
                 "upgraded {path} (was version {version}, mode {}; now mode {})",
@@ -1346,10 +1350,12 @@ fn install(cwd: &Path, check: bool, force: bool) -> i32 {
             );
             say!("falls back on {}", fallback.display());
         }
+
         Ok(hook::Installed::Fresh) => {
             say!("installed {path} (mode {})", mode.name());
             say!("falls back on {}", fallback.display());
         }
+
         Err(hook::Refused::Foreign) => fail(format!(
             "{path} already exists and was not installed by rust-formatter.\n\
              Add this line to it instead:\n    \
@@ -1399,10 +1405,12 @@ fn uninstall(cwd: &Path) -> i32 {
 
     match outcome {
         Ok(hook::Uninstalled::Removed(mode)) => say!("removed {path} (mode {})", mode.name()),
+
         Ok(hook::Uninstalled::Restored(mode)) => {
             say!("removed {path} (mode {})", mode.name());
             say!("restored the hook saved as {}", hook::BACKUP);
         }
+
         Ok(hook::Uninstalled::Absent) => say!("no rust-formatter hook is installed at {path}"),
         Err(hook::Refused::Edited) => fail(format!(
             "{path} was installed by rust-formatter but has been edited since, so it was left alone."
@@ -1433,6 +1441,7 @@ fn status(cwd: &Path) -> i32 {
             );
             0
         }
+
         hook::State::Edited { version, mode } => {
             say!(
                 "pre-commit: installed by rust-formatter (version {version}, mode {}), but edited since",
@@ -1440,10 +1449,12 @@ fn status(cwd: &Path) -> i32 {
             );
             1
         }
+
         hook::State::Absent => {
             say!("pre-commit: absent");
             1
         }
+
         hook::State::Foreign => {
             say!("pre-commit: present, but not installed by rust-formatter");
             1
@@ -1489,6 +1500,7 @@ fn reconcile(
                 configured: config.value,
             });
         }
+
         (Some(flag), Some(config)) => {
             if config.rank > flag.rank {
                 config
@@ -1496,6 +1508,7 @@ fn reconcile(
                 flag
             }
         }
+
         (Some(one), None) | (None, Some(one)) => one,
         (None, None) => return Ok(None),
     };
@@ -1574,10 +1587,12 @@ fn layered_config(settings: &Settings, provenance: &Provenance) -> LayeredConfig
         let rank = provenance.element_rank("rust_style", index);
 
         config.apply_style(*style);
+
         for (key, _) in style.options_layered() {
             ranks.insert(key.to_owned(), rank);
         }
     }
+
     for (key, value) in settings.config.iter().flatten() {
         config.set(key.clone(), value.to_string());
         ranks.insert(key.clone(), provenance.config_rank(key));
@@ -1618,8 +1633,10 @@ impl Cli {
         if typed("toolchain") {
             out.toolchain = Some(self.toolchain.clone());
         }
+
         out.edition.clone_from(&self.edition);
         out.style_edition.clone_from(&self.style_edition);
+
         if !self.rust_style.is_empty() {
             out.rust_style = Some(
                 self.rust_style
@@ -1629,30 +1646,39 @@ impl Cli {
                     .collect(),
             );
         }
+
         if !self.configs.is_empty() {
             out.config = Some(config_overlay(&self.configs)?);
         }
+
         if !self.unset_configs.is_empty() {
             out.unset_config = Some(self.unset_configs.clone());
         }
+
         out.no_all = toggle(self.no_all);
 
         if !self.includes.is_empty() {
             out.include = Some(self.includes.clone());
         }
+
         if !self.excludes.is_empty() {
             out.exclude = Some(self.excludes.clone());
         }
+
         if !self.ignore_paths.is_empty() {
             out.ignore_path = Some(self.ignore_paths.clone());
         }
+
         out.max_depth = self.max_depth;
         out.hidden = toggle(typed_flag(self.hidden, self.no_hidden));
         out.no_ignore = toggle(self.no_ignore);
+
         if !self.skip_toml.is_empty() {
             out.skip_toml = Some(self.skip_toml.clone());
         }
+
         out.no_default_toml_skips = toggle(self.no_default_toml_skips);
+
         if self.rust_only || self.toml_only {
             out.languages = Some(if self.rust_only {
                 Languages::Rust
@@ -1664,36 +1690,47 @@ impl Cli {
         if typed("toml_indent") {
             out.toml_indent = Some(self.toml_indent);
         }
+
         if typed("toml_tab_width") {
             out.toml_tab_width = Some(self.toml_tab_width);
         }
+
         if typed("toml_max_width") {
             out.toml_max_width = Some(self.toml_max_width);
         }
+
         if typed("toml_arrays") {
             out.toml_arrays = Some(self.toml_arrays.into());
         }
+
         if typed("toml_inline_tables") {
             out.toml_inline_tables = Some(self.toml_inline_tables.into());
         }
+
         if typed("toml_version") {
             out.toml_version = Some(self.toml_version.into());
         }
+
         if typed("toml_trailing_comma") {
             out.toml_trailing_comma = Some(self.toml_trailing_comma.into());
         }
+
         if typed("toml_max_blank_lines") {
             out.toml_max_blank_lines = Some(self.toml_max_blank_lines);
         }
+
         if typed("toml_array_spacing") {
             out.toml_array_spacing = Some(self.toml_array_spacing.into());
         }
+
         if typed("toml_inline_table_spacing") {
             out.toml_inline_table_spacing = Some(self.toml_inline_table_spacing.into());
         }
+
         if typed("toml_directives") {
             out.toml_directives = Some(Toggle(self.toml_directives == DirectivesArg::On));
         }
+
         if typed("package_order") {
             out.package_order = Some(self.package_order.into());
         }
@@ -1742,15 +1779,19 @@ impl Cli {
         out.fail_fast = toggle(typed_flag(self.fail_fast, self.no_fail_fast));
         out.offline = toggle(typed_flag(self.offline, self.no_offline));
         out.cache = toggle(typed_flag(self.cache, self.no_cache));
+
         if typed("color") {
             out.color = Some(self.color.into());
         }
+
         if let Some(format) = self.message_format {
             out.message_format = Some(format.into());
         }
+
         if typed("diff_context") {
             out.diff_context = Some(self.diff_context);
         }
+
         out.verbose = toggle(typed_flag(self.verbose, self.no_verbose));
         out.quiet = toggle(typed_flag(self.quiet, self.no_quiet));
 
@@ -2159,35 +2200,45 @@ fn validate(cli: &Cli, settings: &Settings) -> Result<(), Usage> {
     if cli.stdin && !cli.paths.is_empty() {
         return Err(Usage::StdinWithPath);
     }
+
     if cli.emit == Some(EmitArg::Stdout) && !cli.stdin && cli.paths.len() != 1 {
         return Err(Usage::PreviewNeedsOnePath);
     }
+
     if cli.watch && cli.emit == Some(EmitArg::Stdout) {
         return Err(Usage::WatchWithPreview);
     }
+
     if cli.restage && cli.emit == Some(EmitArg::Stdout) {
         return Err(Usage::RestageWithPreview);
     }
+
     if cli.emit == Some(EmitArg::Stdout) && (cli.list_files || cli.list_different) {
         return Err(Usage::PreviewWithListing);
     }
+
     if cli.full_versions && settings.languages == Some(Languages::Rust) {
         return Err(Usage::FullVersionsWithRustOnly);
     }
+
     if cli.registry_url.is_some() && is(settings.offline, false) {
         return Err(Usage::RegistryUrlWhileOffline);
     }
+
     if cli.recurse_submodules && cli.since.is_none() && !cli.staged {
         return Err(Usage::RecurseSubmodulesWithoutGitScope);
     }
+
     if settings.toml_version == Some(TomlVersion::V1_0)
         && settings.toml_inline_tables == Some(InlineTableStyle::Expand)
     {
         return Err(Usage::Toml10WithExpandedInlineTables);
     }
+
     if is(settings.sort_grouped, false) && settings.toml_max_blank_lines == Some(0) {
         return Err(Usage::SortGroupedWithoutBlankLines);
     }
+
     if !cli.ranges.is_empty() {
         if !cli.stdin && cli.paths.len() != 1 {
             return Err(Usage::RangeNeedsOnePath);
@@ -2202,6 +2253,7 @@ fn validate(cli: &Cli, settings: &Settings) -> Result<(), Usage> {
         if named.is_some_and(crate::detector::is_toml_path) {
             return Err(Usage::RangeOnToml);
         }
+
         if !cli.stdin && named.is_some_and(|path| !crate::detector::is_rust_path(path)) {
             return Err(Usage::RangeNeedsRustFile);
         }
@@ -2323,13 +2375,16 @@ mod tests {
 
         for arg in command.get_arguments() {
             let left = arg.get_id().as_str();
+
             for other in command.get_arg_conflicts_with(arg) {
                 let right = other.get_id().as_str();
+
                 if !covered.contains(&(left, right)) {
                     missing.push(format!("{left} + {right}"));
                 }
             }
         }
+
         missing.sort_unstable();
         missing.dedup();
 

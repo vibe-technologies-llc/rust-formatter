@@ -232,6 +232,7 @@ mod tests {
             if let Some(kind) = self.kind {
                 return Err(io::Error::new(kind, "recorder"));
             }
+
             self.written.lock().unwrap().extend_from_slice(buf);
             Ok(buf.len())
         }

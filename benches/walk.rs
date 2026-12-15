@@ -23,6 +23,7 @@ fn tree(packages: usize, per_package: usize) -> TempDir {
             "[package]\nname = \"p\"\nversion = \"0.1.0\"\n",
         )
         .unwrap();
+
         for file in 0..per_package {
             fs::write(dir.join(format!("m{file}.rs")), "pub fn f() {}\n").unwrap();
         }
@@ -36,6 +37,7 @@ fn tree(packages: usize, per_package: usize) -> TempDir {
         "Signature: 8a477f597d28d172789f06886806bc55",
     )
     .unwrap();
+
     for file in 0..500 {
         fs::write(target.join(format!("dep{file}.rs")), "pub fn f() {}\n").unwrap();
     }

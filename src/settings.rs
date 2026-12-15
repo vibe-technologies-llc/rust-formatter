@@ -164,8 +164,10 @@ impl fmt::Display for ConfigValue {
             Self::Integer(value) => write!(f, "{value}"),
             Self::Float(value) => write!(f, "{value}"),
             Self::String(value) => f.write_str(value),
+
             Self::List(values) => {
                 f.write_str("[")?;
+
                 for (index, value) in values.iter().enumerate() {
                     if index > 0 {
                         f.write_str(", ")?;
@@ -174,6 +176,7 @@ impl fmt::Display for ConfigValue {
                         Self::String(text) => {
                             write!(f, "{}", toml_edit::Value::from(text.as_str()))?;
                         }
+
                         other => write!(f, "{other}")?,
                     }
                 }
@@ -204,6 +207,7 @@ impl fmt::Display for Source {
         match self {
             Self::Default => f.write_str("default"),
             Self::Preset(name) => write!(f, "preset {name}"),
+
             Self::WorkspaceMetadata(path) => {
                 write!(
                     f,
@@ -211,9 +215,11 @@ impl fmt::Display for Source {
                     path.display()
                 )
             }
+
             Self::PackageMetadata(path) => {
                 write!(f, "[package.metadata.rust-formatter] in {}", path.display())
             }
+
             Self::File(path) | Self::ToolchainFile(path) => write!(f, "{}", path.display()),
             Self::Environment(name) => write!(f, "${name}"),
             Self::CommandLine => f.write_str("command line"),
@@ -272,6 +278,7 @@ impl Provenance {
                 len: before - recorded,
             });
         }
+
         runs.push(Run { origin, len });
     }
 
@@ -322,6 +329,7 @@ impl Provenance {
 
         for run in self.fields.get(field).into_iter().flatten() {
             end += run.len;
+
             if index < end {
                 return run.origin.rank;
             }
@@ -500,8 +508,10 @@ impl Settings {
             for key in config.keys() {
                 provenance.set_config(key.clone(), origin_of("config"));
             }
+
             self.config.get_or_insert_with(BTreeMap::new).extend(config);
         }
+
         if let Some(presets) = higher.presets.take() {
             self.presets
                 .get_or_insert_with(BTreeMap::new)
@@ -757,6 +767,7 @@ fn distance(left: &str, right: &str) -> usize {
         let mut diagonal = row[0];
 
         row[0] = i + 1;
+
         for (j, b) in right.iter().enumerate() {
             let next = if a == *b {
                 diagonal
@@ -781,6 +792,7 @@ pub fn builtin_preset(name: &str) -> Option<Settings> {
         "default" => {}
         "compact" => settings.toml_inline_tables = Some(InlineTableStyle::Compact),
         "expand" => settings.toml_inline_tables = Some(InlineTableStyle::Expand),
+
         "everything" => {
             settings.toml_arrays = Some(ArrayStyle::Auto);
             settings.toml_trailing_comma = Some(TrailingComma::Multiline);
@@ -794,6 +806,7 @@ pub fn builtin_preset(name: &str) -> Option<Settings> {
             settings.sort_keys = on();
             settings.sort_grouped = on();
         }
+
         "cargo" | "style-guide" => {
             settings.toml_indent = Some(IndentSpec::Spaces(4));
             settings.toml_max_width = Some(100);
@@ -812,10 +825,12 @@ pub fn builtin_preset(name: &str) -> Option<Settings> {
             settings.sort_tables = on();
             settings.sort_keys = on();
         }
+
         "narrow-tabs" => {
             settings.toml_indent = Some(IndentSpec::Tab);
             settings.toml_max_width = Some(60);
         }
+
         "aligned-indented" => {
             settings.toml_arrays = Some(ArrayStyle::Expand);
             settings.toml_array_spacing = Some(Spacing::Spaced);
@@ -826,6 +841,7 @@ pub fn builtin_preset(name: &str) -> Option<Settings> {
             settings.toml_indent_tables = on();
             settings.toml_indent_entries = on();
         }
+
         "comments" => settings.rust_style = Some(vec![RustStyle::Comments]),
         "literals" => settings.rust_style = Some(vec![RustStyle::Literals]),
         "strict" => settings.rust_style = Some(vec![RustStyle::Strict]),
@@ -898,10 +914,12 @@ pub fn resolve(start: &Path, env: EnvLookup<'_>, cli: &SettingsCli) -> Result<Re
     if !cli.no_config {
         layers.extend(toolchain_layer(start, env));
         layers.extend(manifest_layers(start)?);
+
         if let Some(found) = discover(start) {
             layers.push(read_file(&found)?);
         }
     }
+
     if let Some(path) = &cli.config_file {
         layers.push(read_file(path)?);
     }
@@ -916,12 +934,16 @@ pub fn resolve(start: &Path, env: EnvLookup<'_>, cli: &SettingsCli) -> Result<Re
         for name in layer.settings.preset.clone().unwrap_or_default() {
             steps.push(Step::Preset(name));
         }
+
         steps.push(Step::Layer(layer));
     }
+
     for name in from_env.preset.clone().unwrap_or_default() {
         steps.push(Step::Preset(name));
     }
+
     steps.push(Step::Environment(from_env));
+
     for name in &cli.preset {
         steps.push(Step::Preset(name.clone()));
     }
@@ -941,10 +963,12 @@ pub fn resolve(start: &Path, env: EnvLookup<'_>, cli: &SettingsCli) -> Result<Re
                 sources.push(source);
                 applied.push(name);
             }
+
             Step::Layer(layer) => {
                 settings.merge_from(strip(layer.settings), &layer.source, &mut provenance);
                 sources.push(layer.source);
             }
+
             Step::Environment(from_env) => {
                 sources.extend(from_env.env_sources());
 
@@ -998,6 +1022,7 @@ fn collect_presets(layers: &[Layer], from_env: &Settings) -> Result<BTreeMap<Str
         let Some(presets) = &settings.presets else {
             continue;
         };
+
         for (name, body) in presets {
             if BUILTIN_PRESETS.contains(&name.as_str()) {
                 return Err(Error::BuiltinPresetRedefined {
@@ -1005,6 +1030,7 @@ fn collect_presets(layers: &[Layer], from_env: &Settings) -> Result<BTreeMap<Str
                     name: name.clone(),
                 });
             }
+
             body.reject_nesting(&source_path(source), name)?;
             defined.insert(name.clone(), body.clone());
         }
@@ -1073,6 +1099,7 @@ fn manifest_layers(start: &Path) -> Result<Vec<Layer>> {
             settings,
         });
     }
+
     if let Some(settings) = metadata_table(&manifest, &["package", "metadata"])? {
         layers.push(Layer {
             source: Source::PackageMetadata(manifest),

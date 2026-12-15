@@ -21,6 +21,7 @@ pub fn token_ranges(
                 token_ranges(group.stream(), text, starts, ranges);
                 ranges.push(byte_range(group.span_close(), text, starts));
             }
+
             TokenTree::Ident(_) | TokenTree::Punct(_) | TokenTree::Literal(_) => {
                 ranges.push(byte_range(tree.span(), text, starts));
             }

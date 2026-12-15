@@ -98,6 +98,7 @@ fn encoding_fixtures_survive_checkout() {
 
     for (stem, bytes) in fixtures() {
         seen.insert(stem.clone());
+
         match stem.as_str() {
             "crlf"
             | "bom_crlf"
@@ -108,6 +109,7 @@ fn encoding_fixtures_survive_checkout() {
                 bytes.windows(2).any(|pair| pair == b"\r\n"),
                 "{stem}: no CRLF survived checkout"
             ),
+
             "lone_cr" => {
                 assert!(bytes.contains(&b'\r'), "{stem}: no CR survived checkout");
                 assert!(
@@ -115,11 +117,14 @@ fn encoding_fixtures_survive_checkout() {
                     "{stem}: the lone CRs became CRLF"
                 );
             }
+
             "no_final_newline" => {
                 assert!(!bytes.ends_with(b"\n"), "{stem}: a final newline was added");
             }
+
             _ => {}
         }
+
         if stem.starts_with("bom") {
             assert!(
                 bytes.starts_with(b"\xef\xbb\xbf"),
@@ -127,6 +132,7 @@ fn encoding_fixtures_survive_checkout() {
             );
         }
     }
+
     for required in [
         "bom",
         "bom_crlf",
@@ -158,6 +164,7 @@ fn encoding_fixtures_match_their_goldens() {
         if let Some(detail) = golden::check(&expected, &written) {
             failures.push(format!("{stem}\n{detail}"));
         }
+
         produced.insert(expected);
     }
 
@@ -165,11 +172,13 @@ fn encoding_fixtures_match_their_goldens() {
         for failure in &failures {
             eprintln!("\n{failure}");
         }
+
         panic!(
             "{} encoding goldens differ; rerun with UPDATE_EXPECT=1 to accept",
             failures.len()
         );
     }
+
     golden::assert_no_orphans(&root, &produced);
 }
 

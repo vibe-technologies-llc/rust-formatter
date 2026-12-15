@@ -33,9 +33,11 @@ fn report(failures: &[String], what: &str) {
     if failures.is_empty() {
         return;
     }
+
     for failure in failures {
         eprintln!("\n{failure}");
     }
+
     panic!(
         "{} {what}; rerun with UPDATE_EXPECT=1 to accept golden drift",
         failures.len()
@@ -67,8 +69,10 @@ fn snippets_match_their_goldens() {
                         failures.push(format!("{} [{preset}]\n{detail}", snippet.stem));
                     }
                 }
+
                 Err(err) => failures.push(err),
             }
+
             produced.insert(expected);
         }
     }
@@ -91,9 +95,11 @@ fn snippets_are_fixed_points() {
         if !snippet.fixed_point {
             continue;
         }
+
         for preset in &snippet.presets {
             let once = match snippets::format(&snippet, preset, cache_dir()) {
                 Ok(once) => once,
+
                 Err(err) => {
                     failures.push(err);
                     continue;
@@ -118,6 +124,7 @@ fn snippets_are_fixed_points() {
             }
         }
     }
+
     report(&failures, "snippets are not fixed points");
 }
 
@@ -131,6 +138,7 @@ fn snippets_keep_comment_content() {
         if !snippet.comments_kept {
             continue;
         }
+
         for preset in &snippet.presets {
             match snippets::format(&snippet, preset, cache_dir()) {
                 Ok(formatted) => {
@@ -138,10 +146,12 @@ fn snippets_keep_comment_content() {
                         failures.push(format!("{} [{preset}]\n{detail}", snippet.stem));
                     }
                 }
+
                 Err(err) => failures.push(err),
             }
         }
     }
+
     report(&failures, "snippets lost comment content");
 }
 
@@ -158,6 +168,7 @@ fn skip_regions_survive_listed_presets() {
         if !snippet.skip_intact {
             continue;
         }
+
         saw_skip = true;
 
         let regions = skip_regions(&snippet.source);
@@ -167,6 +178,7 @@ fn skip_regions_survive_listed_presets() {
             "{} enables skip-intact but has no #[rustfmt::skip] item",
             snippet.stem
         );
+
         for preset in &snippet.presets {
             match snippets::format(&snippet, preset, cache_dir()) {
                 Ok(formatted) => {
@@ -174,6 +186,7 @@ fn skip_regions_survive_listed_presets() {
                         failures.push(format!("{} [{preset}]\n{detail}", snippet.stem));
                     }
                 }
+
                 Err(err) => failures.push(err),
             }
         }

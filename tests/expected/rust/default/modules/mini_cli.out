@@ -36,6 +36,7 @@ pub fn run(args: Args, settings: Settings) -> Result<(), std::io::Error> {
             }
             Ok(())
         }
+
         Command::Check => {
             let _ = settings;
             Ok(())

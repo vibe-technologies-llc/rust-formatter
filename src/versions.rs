@@ -95,9 +95,11 @@ impl fmt::Display for SkipReason {
             Self::PathSource => f.write_str("a path dependency does not come from a registry"),
             Self::GitSource => f.write_str("a git dependency does not come from a registry"),
             Self::AlternateRegistry => f.write_str("the dependency names another registry"),
+
             Self::PatchSection => {
                 f.write_str("a [patch] entry constrains the source it patches, not crates.io")
             }
+
             Self::ReplaceSection => f.write_str("[replace] is deprecated and is left alone"),
             Self::Frozen => f.write_str("the entry is inside a `# fmt: off` region"),
             Self::AlreadyComplete => f.write_str("the requirement already names x.y.z"),
@@ -106,18 +108,22 @@ impl fmt::Display for SkipReason {
             Self::UnknownCrate => f.write_str("no such crate on the registry"),
             Self::InvalidName => f.write_str("not a legal crate name"),
             Self::NoMatchingRelease => f.write_str("no release satisfies the requirement"),
+
             Self::AllYanked => {
                 f.write_str("every matching release is yanked; pass --allow-yanked to use one")
             }
+
             Self::AllPrerelease => f.write_str("every matching release is a pre-release"),
             Self::BelowRustVersion(msrv) => write!(
                 f,
                 "every matching release needs a newer compiler than rust-version {msrv}"
             ),
             Self::Offline => f.write_str("offline and not in the local registry index"),
+
             Self::SourceReplaced(source) => {
                 write!(f, "crates.io is replaced by source `{source}`")
             }
+
             Self::LookupFailed => f.write_str("the registry lookup failed"),
         }
     }
@@ -207,6 +213,7 @@ impl RegistryLookup {
 
     fn record_error(&self, crate_name: &str, details: String) {
         let mut error = lock(&self.error);
+
         if error.is_none() {
             *error = Some((crate_name.to_owned(), details));
         }
@@ -344,6 +351,7 @@ impl VersionLookup for RegistryLookup {
             for name in &pending {
                 self.warm_one(name);
             }
+
             return;
         }
 
@@ -392,9 +400,11 @@ impl RegistryLookup {
             if !Requirement::parse(request.req).is_ok_and(|req| self.wants(&req)) {
                 continue;
             }
+
             if !seen.insert(request.name) {
                 continue;
             }
+
             if cells
                 .get(request.name)
                 .and_then(|cell| cell.get())
@@ -402,6 +412,7 @@ impl RegistryLookup {
             {
                 continue;
             }
+
             pending.push(request.name);
         }
         pending
@@ -712,6 +723,7 @@ mod tests {
     #[test]
     fn an_unpinnable_requirement_says_why_instead_of_doing_nothing() {
         let plain = make_lookup(LookupPolicy::default());
+
         for (raw, expected) in [
             ("*", Unpinnable::BareWildcard),
             (">=1, <2", Unpinnable::Range),
@@ -785,6 +797,7 @@ mod tests {
         ] {
             assert!(reason.is_notable(), "{reason}");
         }
+
         for reason in [
             SkipReason::PathSource,
             SkipReason::GitSource,

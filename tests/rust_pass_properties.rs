@@ -149,6 +149,7 @@ fn the_rust_goldens_hold_every_oracle() {
                 ));
             }
         }
+
         checked += 1;
     }
 

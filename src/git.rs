@@ -171,6 +171,7 @@ fn resolved_git_path(cwd: &Path, args: &[&str]) -> Result<PathBuf> {
     if path.as_os_str().is_empty() {
         return Err(Error::NotAGitRepository(cwd.to_path_buf()));
     }
+
     if path.is_absolute() {
         return Ok(simplify_path(path));
     }
@@ -207,11 +208,13 @@ pub fn restage<'a>(plan: &GitPlan, paths: impl Iterator<Item = &'a Path>) -> Res
     let mut roots: Vec<&Path> = by_repo.keys().copied().collect();
 
     roots.sort_unstable();
+
     for root in roots {
         let git = repo_git(root, is_superproject(plan, root))?;
         let mut specs = by_repo.remove(root).unwrap_or_default();
 
         specs.sort_unstable();
+
         for chunk in chunked(&specs) {
             let mut args: Vec<OsString> = vec![OsString::from("add"), OsString::from("--")];
 
@@ -275,6 +278,7 @@ pub fn staged_blob(plan: &GitPlan, path: &Path) -> Result<Option<StagedBlob>> {
     if !REGULAR_FILE_MODES.contains(&entry.mode.as_str()) {
         return Ok(None);
     }
+
     if converts(git, relative)? {
         return Err(Error::StagedContentConverted {
             path: path.to_path_buf(),
@@ -399,8 +403,10 @@ fn chunked(specs: &[OsString]) -> Vec<&[OsString]> {
             start = index;
             bytes = 0;
         }
+
         bytes += len;
     }
+
     if start < specs.len() {
         chunks.push(&specs[start..]);
     }
@@ -453,6 +459,7 @@ fn collect_repo(
 
     let mut files = match scope {
         RepoScope::Staged => staged_names(git, &mut changed.warnings)?,
+
         RepoScope::Diff(base) => {
             let mut files = paths_from(
                 git,
@@ -489,6 +496,7 @@ fn collect_repo(
         )?
         .into_iter()
         .collect();
+
         if !unstaged.is_empty() {
             // Under `--staged` the selection already is the staged set, so
             // there is nothing more to ask git for.
@@ -543,6 +551,7 @@ fn recurse_submodules(
 
         let sub_scope = match scope {
             RepoScope::Staged => RepoScope::Staged,
+
             RepoScope::Diff(base) => {
                 let mut spec = OsString::from(base);
 
@@ -782,6 +791,7 @@ impl<'a> Git<'a> {
         for name in self.removed_env {
             command.env_remove(name);
         }
+
         command
             .arg("--no-optional-locks")
             .args(args)
@@ -851,6 +861,7 @@ mod tests {
             eprintln!("SKIP: git is unavailable");
             return false;
         }
+
         git(dir, &["config", "user.email", "test@example.invalid"]);
         git(dir, &["config", "user.name", "test"]);
         true
@@ -886,6 +897,7 @@ mod tests {
         if !seeded(dir) {
             return;
         }
+
         fs::write(dir.join("seed.txt"), "seed\n").unwrap();
 
         assert!(git(dir, &["add", "-A"]));
@@ -929,6 +941,7 @@ mod tests {
         if !seeded(dir) {
             return;
         }
+
         fs::write(dir.join("seed.toml"), "a = 1\n").unwrap();
         commit(dir, "seed");
 
@@ -1006,6 +1019,7 @@ mod tests {
         if !seeded(dir) {
             return;
         }
+
         fs::write(dir.join("seed.txt"), "seed\n").unwrap();
         fs::write(dir.join("tracked.toml"), "a = 1\n").unwrap();
 
@@ -1047,6 +1061,7 @@ mod tests {
         if !seeded(dir) {
             return;
         }
+
         fs::write(dir.join("kept.toml"), "a = 1\n").unwrap();
         fs::write(dir.join("gone.toml"), "b = 2\n").unwrap();
 
@@ -1078,6 +1093,7 @@ mod tests {
         if !seeded(dir) {
             return;
         }
+
         fs::write(dir.join("real.toml"), "a = 1\n").unwrap();
         std::os::unix::fs::symlink("real.toml", dir.join("link.toml")).unwrap();
 
@@ -1141,6 +1157,7 @@ mod tests {
         if !seeded(dir) {
             return;
         }
+
         fs::write(dir.join("a.toml"), "a = 1\n").unwrap();
         commit(dir, "seed");
 
@@ -1182,6 +1199,7 @@ mod tests {
         if !seeded(dir) {
             return;
         }
+
         fs::write(dir.join("a.toml"), "a = 1\n").unwrap();
         commit(dir, "seed");
         fs::write(dir.join("a.toml"), "a = 2\n").unwrap();
@@ -1211,6 +1229,7 @@ mod tests {
         if !seeded(dir) {
             return;
         }
+
         fs::write(dir.join("a.toml"), "a = 1\n").unwrap();
         commit(dir, "seed");
 
@@ -1238,15 +1257,18 @@ mod tests {
         if !seeded(outer) {
             return;
         }
+
         fs::write(outer.join("outer.toml"), "a = 1\n").unwrap();
         commit(outer, "seed");
 
         let inner = outer.join("inner");
 
         fs::create_dir_all(&inner).unwrap();
+
         if !seeded(&inner) {
             return;
         }
+
         fs::write(inner.join("inner.toml"), "b = 1\n").unwrap();
         commit(&inner, "seed");
 
@@ -1292,7 +1314,9 @@ mod tests {
         for index in 0..count {
             fs::write(dir.join(format!("f{index:04}.toml")), "a = 1\n").unwrap();
         }
+
         commit(dir, "seed");
+
         for index in 0..count {
             fs::write(dir.join(format!("f{index:04}.toml")), "a = 2\n").unwrap();
         }
@@ -1359,9 +1383,11 @@ mod tests {
 
         fs::create_dir_all(&sub).unwrap();
         fs::create_dir_all(&super_dir).unwrap();
+
         if !seeded(&sub) || !seeded(&super_dir) {
             return None;
         }
+
         fs::write(sub.join("sub.toml"), "a = 1\n").unwrap();
         commit(&sub, "sub seed");
         fs::write(super_dir.join("top.toml"), "a = 1\n").unwrap();
@@ -1371,6 +1397,7 @@ mod tests {
             eprintln!("SKIP: this git refuses a local submodule URL");
             return None;
         }
+
         commit(&super_dir, "add submodule");
         Some((temp, super_dir, sub))
     }
@@ -1456,6 +1483,7 @@ mod tests {
         if !seeded(dir) {
             return;
         }
+
         fs::write(dir.join("a.toml"), "a = 1\n").unwrap();
         commit(dir, "seed");
 
@@ -1479,6 +1507,7 @@ mod tests {
         if !add_submodule(&super_dir, &super_dir.join("vendored"), "again") {
             return;
         }
+
         commit(&super_dir, "add the same submodule twice");
 
         let changed = changed_files(
@@ -1511,6 +1540,7 @@ mod tests {
         if !seeded(dir) {
             return;
         }
+
         fs::write(dir.join("real.toml"), "a = 1\n").unwrap();
         std::os::unix::fs::symlink("real.toml", dir.join("swapped.toml")).unwrap();
 

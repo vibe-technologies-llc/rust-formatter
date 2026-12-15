@@ -74,9 +74,11 @@ impl fmt::Display for LookupError {
             Self::NotFound => f.write_str("no such crate on the registry"),
             Self::InvalidName => f.write_str("not a legal crate name"),
             Self::Offline => f.write_str("offline and not in the local registry index"),
+
             Self::SourceReplaced(source) => {
                 write!(f, "crates.io is replaced by source `{source}`")
             }
+
             Self::Transport(details) => f.write_str(details),
             Self::Status(code) => write!(f, "http status {code}"),
             Self::Malformed(details) => write!(f, "the index entry did not parse: {details}"),
@@ -184,6 +186,7 @@ impl RegistryOptions {
         let local_index = index_host(&base).map_or_default(|host| local_index_dirs(env, host));
         let cache_dir = match cli.cache {
             RegistryCache::Off => None,
+
             RegistryCache::ReadOnly | RegistryCache::ReadWrite => {
                 cache_dir(env).map(|dir| dir.join(cache_dir_name(&base)))
             }
@@ -247,6 +250,7 @@ impl Registry {
         if let RegistrySource::Replaced(source) = &self.source {
             return Err(LookupError::SourceReplaced(source.clone()));
         }
+
         if !is_valid_crate_name(name) {
             return Err(LookupError::InvalidName);
         }
@@ -277,6 +281,7 @@ impl Registry {
                 }
                 Ok(entries)
             }
+
             Ok(Fetched::NotModified) => match cached {
                 Some(entry) => parse_entries(&entry.body),
                 None => Err(LookupError::Transport(
@@ -301,6 +306,7 @@ fn is_valid_crate_name(name: &str) -> bool {
     if !(1..=64).contains(&bytes.len()) {
         return false;
     }
+
     if !(bytes[0].is_ascii_alphabetic() || bytes[0] == b'_') {
         return false;
     }
@@ -341,6 +347,7 @@ fn parse_entries(bytes: &[u8]) -> Result<Vec<IndexEntry>, LookupError> {
         if line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
+
         lines += 1;
 
         let Ok(parsed) = serde_json::from_slice::<IndexLine>(line) else {
@@ -434,9 +441,11 @@ fn read_cargo_cache(path: &Path) -> Option<CachedIndex> {
         if json.is_empty() {
             continue;
         }
+
         body.extend_from_slice(json);
         body.push(b'\n');
     }
+
     if body.is_empty() {
         return None;
     }
@@ -451,6 +460,7 @@ fn resolve_source(
     if let Some(url) = explicit.filter(|url| !url.trim().is_empty()) {
         return RegistrySource::Sparse(url.trim().to_owned());
     }
+
     if let Some(url) = env_string(env, BASE_URL_ENV).filter(|url| !url.trim().is_empty()) {
         return RegistrySource::Sparse(url.trim().to_owned());
     }
@@ -466,6 +476,7 @@ fn resolve_source(
         if next == name {
             break;
         }
+
         name = next;
     }
 
@@ -643,6 +654,7 @@ mod tests {
         for name in ["serde", "serde_json", "pin-project-lite", "_foo", "a"] {
             assert!(is_valid_crate_name(name), "{name}");
         }
+
         for name in ["", "1abc", "-abc", "foo/bar", "../x", "foo bar", "foo?x"] {
             assert!(!is_valid_crate_name(name), "{name}");
         }
@@ -716,6 +728,7 @@ mod tests {
         bytes.extend_from_slice(&CARGO_INDEX_FORMAT_MAX.to_le_bytes());
         bytes.extend_from_slice(index_version.as_bytes());
         bytes.push(0);
+
         for (version, json) in rows {
             bytes.extend_from_slice(version.as_bytes());
             bytes.push(0);
@@ -1094,6 +1107,7 @@ mod tests {
         ] {
             fs::create_dir_all(index.join(name)).unwrap();
         }
+
         for name in [
             "index.crates.io-aaaa",
             "index.crates.io-bbbb",

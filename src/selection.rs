@@ -173,6 +173,7 @@ impl Selector {
         for pattern in &self.options.include {
             add_override(&mut overrides, pattern)?;
         }
+
         for pattern in &self.options.exclude {
             add_override(&mut overrides, &format!("!{pattern}"))?;
         }
@@ -188,6 +189,7 @@ impl Selector {
                 add_skip(&mut skips, pattern)?;
             }
         }
+
         for pattern in &self.options.toml_skips {
             add_skip(&mut skips, pattern)?;
         }
@@ -250,9 +252,11 @@ impl Filter {
         if self.overrides.matched(path, false).is_ignore() {
             return None;
         }
+
         if is_rust_path(path) {
             return self.languages.rust().then_some(Kind::Rust);
         }
+
         if is_toml_path(path) && !self.skips_toml(path) {
             return self.languages.toml().then_some(Kind::Toml);
         }
@@ -309,6 +313,7 @@ pub fn resolve(
             }
             (listed, cwd)
         }
+
         FileSource::Git(selection) => {
             let changed = git::changed_files(selection, &cwd)?;
 
@@ -316,6 +321,7 @@ pub fn resolve(
             git_plan = Some(GitPlan::from(&changed));
             (changed.files, changed.root)
         }
+
         FileSource::Paths => unreachable!("handled above"),
     };
 
@@ -334,6 +340,7 @@ pub fn resolve(
         if !named.is_empty() && !named.iter().any(|allowed| path.starts_with(allowed)) {
             continue;
         }
+
         if path.is_dir() {
             if !listed_scope.admits_dir(&path, &named) {
                 continue;
@@ -409,10 +416,12 @@ fn resolve_paths(
                     .entry(root.to_path_buf())
                     .or_insert(selector.filter_for(root)?),
             };
+
             if filter.classify(file).is_none() {
                 continue;
             }
         }
+
         resolved.push(target);
     }
 
@@ -453,6 +462,7 @@ pub fn collapse_targets(targets: Vec<TargetKind>, all: bool) -> Vec<TargetKind> 
         if covered {
             continue;
         }
+
         by_key
             .entry(candidate.key.clone())
             .or_default()
@@ -476,6 +486,7 @@ fn target_key(target: &TargetKind, all: bool) -> PathBuf {
                 manifest_path.clone()
             }
         }
+
         TargetKind::SingleFile(path) => path.clone(),
         TargetKind::LooseDirectory { root_dir, .. } => root_dir.clone(),
         TargetKind::FileList { .. } => PathBuf::new(),
@@ -490,15 +501,18 @@ fn subsumes(kept: &Keyed, candidate: &Keyed, all: bool) -> bool {
             (Some(_), None) => false,
         };
     }
+
     if !candidate.key.starts_with(&kept.key) {
         return false;
     }
     match &kept.target {
         TargetKind::LooseDirectory { .. } => true,
+
         TargetKind::CargoProject { workspace_root, .. } if all && kept.scope.is_none() => {
             detector::find_cargo_manifest(&candidate.key)
                 .is_some_and(|manifest| detector::workspace_root(&manifest) == *workspace_root)
         }
+
         _ => false,
     }
 }
@@ -788,6 +802,7 @@ mod tests {
             if kept.iter().any(|seen| subsumes(seen, &candidate, all)) {
                 continue;
             }
+
             kept.push(candidate);
         }
 
@@ -816,6 +831,7 @@ mod tests {
                 root_dir: dir.clone(),
                 workspace_root: dir,
             },
+
             3 => {
                 let inner = nested(&segments[..scope_depth.min(segments.len())]);
 
@@ -825,6 +841,7 @@ mod tests {
                     workspace_root: inner,
                 }
             }
+
             _ => TargetKind::FileList {
                 rust_files: vec![dir.join("f.rs")],
                 toml_files: Vec::new(),

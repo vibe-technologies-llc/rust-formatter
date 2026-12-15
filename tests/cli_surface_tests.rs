@@ -545,6 +545,7 @@ fn a_workspace_run_leaves_non_member_packages_alone() {
         .success()
         .code(0);
     formatter().arg(temp.path()).assert().success();
+
     for name in ["excluded", "nested"] {
         assert_eq!(
             fs::read_to_string(temp.path().join(name).join("src").join("lib.rs")).unwrap(),
@@ -1080,6 +1081,7 @@ fn a_damaged_cache_file_is_only_a_slower_run() {
     for entry in fs::read_dir(&store).unwrap() {
         fs::write(entry.unwrap().path(), b"not a cache at all").unwrap();
     }
+
     check().success();
 }
 

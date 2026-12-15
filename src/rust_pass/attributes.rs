@@ -48,6 +48,7 @@ fn splice(text: &str, mut replacements: Vec<(Range<usize>, String)>) -> String {
     let mut out = text.to_owned();
 
     replacements.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+
     for (range, replacement) in replacements {
         out.replace_range(range, &replacement);
     }
@@ -120,6 +121,7 @@ fn replacements(text: &str) -> Vec<(Range<usize>, String)> {
             moved.extend(run);
         }
     }
+
     for (index, attr) in placed.iter().enumerate() {
         if !moved.contains(&index) && attr.changed(text) {
             replacements.push((attr.range.clone(), attr.sorted.clone()));
@@ -140,10 +142,12 @@ fn runs(placed: &[Placed]) -> Vec<Range<usize>> {
                 && next.inner == previous.inner
                 && next.first_line == previous.last_line + 1
         });
+
         if !continues {
             if index - start >= 2 && movable(&placed[start]) {
                 runs.push(start..index);
             }
+
             start = index;
         }
     }
@@ -173,6 +177,7 @@ fn reordered(run: &[Placed], text: &str) -> Option<(Range<usize>, String)> {
         let key = |index: usize| (run[index].sorted.chars().count(), &run[index].sorted);
         key(left).cmp(&key(right))
     });
+
     if order.iter().copied().eq(0..run.len()) {
         return None;
     }
@@ -246,6 +251,7 @@ fn sorted_lists(
     let mut order: Vec<&Slot> = slots.iter().collect();
 
     order.sort_by(|left, right| left.key.cmp(&right.key));
+
     if order
         .iter()
         .zip(&slots)
@@ -341,10 +347,12 @@ fn compact(path: &Path) -> String {
     if path.leading_colon.is_some() {
         out.push_str("::");
     }
+
     for (index, segment) in path.segments.iter().enumerate() {
         if index > 0 {
             out.push_str("::");
         }
+
         out.push_str(&segment.ident.to_string());
     }
     out

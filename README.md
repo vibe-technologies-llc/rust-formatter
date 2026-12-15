@@ -15,7 +15,7 @@ rust-formatter --check    # print a diff and exit 1 if anything is unformatted
 - **Standard Import Organization**:
   - **StdExternalCrate grouping**: Groups imports into `std` (and `core`/`alloc`), external third-party crates, and local `crate::` modules, separated by blank lines.
   - **Crate-level Granularity Merging**: Automatically merges individual imports into `use crate::{x, y};` instead of multiple separate `use crate::x;` and `use crate::y;` lines.
-- **Statement paragraphs**: After rustfmt, a blank line goes between groups of statements of different kinds: bindings, assertions, other statements and nested items. A `let mut` subject is kept apart from the bindings that use it, and a binding that combines two or more bindings of its group starts a new group. Runs of blank lines collapse to one everywhere, macro bodies included, but not inside literals, comments or `#[rustfmt::skip]` code. It leaves code alone wherever it can't be sure. See [Statement paragraphs](#statement-paragraphs); `--no-paragraphs` turns it off.
+- **Statement paragraphs**: After rustfmt, a blank line goes between groups of statements of different kinds: bindings, assertions, other statements and nested items. A multi-line `if`, `match`, loop or block stands apart as its own group, and so does a match arm with a multi-line `{ ... }` body. A `let mut` subject is kept apart from the bindings that use it, and a binding that combines two or more bindings of its group starts a new group. Runs of blank lines collapse to one everywhere, macro bodies included, but not inside literals, comments or `#[rustfmt::skip]` code. It leaves code alone wherever it can't be sure. See [Statement paragraphs](#statement-paragraphs); `--no-paragraphs` turns it off.
 - **Attribute ordering**: `#[derive(..)]` lists put std derives first, by family (`Clone, Copy, Debug, Default, Hash, PartialEq, Eq, PartialOrd, Ord`), then every other derive alphabetically. Lint lists (`allow`, `warn`, `deny`, `forbid`, `expect`) are sorted. Runs of attributes whose order can't matter go shortest first. See [Attribute ordering](#attribute-ordering); `--no-sort-attributes` turns it off.
 - **Zero Config Pollution**: Configures rustfmt via dynamic CLI flags. Never creates, modifies, or leaves behind any `rustfmt.toml` / `.rustfmt.toml` files. If a project already has `rustfmt.toml` / `.rustfmt.toml`, rustfmt still loads it. Keys passed via `--config` (including the default `group_imports` / `imports_granularity`) override that file; other keys still apply.
 - **Layered Configuration**: A repository pins its style in a table cargo already ignores -- `[workspace.metadata.rust-formatter]` or `[package.metadata.rust-formatter]` -- or in a `rust-formatter.toml` it commits on purpose. Named presets, `RUST_FORMATTER_*` environment variables and a documented precedence order complete it, and `--print-settings` says where every value came from. See [Configuration](#configuration) and [docs/configuration.md](docs/configuration.md).
@@ -625,7 +625,10 @@ is inserted between adjacent statements of different kinds:
 - `let` bindings,
 - assertions (`assert*!`, `debug_assert*!`, `prop_assert*!`),
 - nested items (`use`, `fn`, `struct`, `macro_rules!`, ...),
-- every other statement: calls, other macros, assignments, `if`, `match`, loops, `return`.
+- multi-line control flow (`if`, `match`, `for`, `while`, `loop`, a bare or
+  `unsafe` block), each one a group of its own, so two in a row are set apart too,
+- every other statement: calls, other macros, assignments, `return`, and control
+  flow that fits on one line.
 
 A run of bindings is split in two places as well. A `let mut` subject is set
 apart from the next binding that reads it. A binding that reads two or more
@@ -648,6 +651,25 @@ let height = area.height;
 let size = width * height;
 ```
 
+Match arms get the same treatment. An arm whose body is a `{ ... }` block over
+several lines is set apart from the arms beside it, while arms that are a single
+expression stay together:
+
+```rust
+match command {
+    Command::Run => {
+        start();
+    }
+
+    Command::Stop => {
+        stop();
+    }
+
+    Command::Status => report(),
+    Command::Help => {}
+}
+```
+
 Runs of blank lines collapse to one. That covers the places rustfmt leaves
 alone too: macro bodies, and a tree whose `rustfmt.toml` raises
 `blank_lines_upper_bound`. A blank line inside a string literal, a block comment
@@ -655,13 +677,15 @@ or `#[rustfmt::skip]` code is content, not spacing, and stays. An explicit
 `--config blank_lines_upper_bound=N` sets the run length kept.
 
 Apart from that, the pass only adds blank lines and never reorders anything. It
-leaves a pair of statements untouched when:
+leaves a pair of statements (or match arms) untouched when:
 
 - they are already apart,
 - a comment sits between them,
 - one shares a line with the other,
 - either carries `#[rustfmt::skip]` or sits inside an item that does,
-- the second one is the block's tail expression.
+- the second one is the block's tail expression and can be its value: a trailing
+  `for`, `while` or `if` without `else` is always `()`, so it is spaced like
+  any other statement.
 
 It never looks inside a macro body. A file it can't parse, a `--range` request
 and `--config blank_lines_upper_bound=0` all leave the output as rustfmt wrote

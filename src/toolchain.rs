@@ -173,6 +173,7 @@ fn resolve_auto() -> Result<Resolved> {
             warnings: Vec::new(),
         });
     }
+
     match rustup_which("rustfmt", Some(PREFERRED)) {
         Rustup::Found(rustfmt) => {
             return Ok(Resolved {
@@ -182,9 +183,11 @@ fn resolve_auto() -> Result<Resolved> {
                 warnings: Vec::new(),
             });
         }
+
         Rustup::Failed(err) => return Err(err),
         Rustup::Refused { .. } | Rustup::Absent => {}
     }
+
     if let Rustup::Found(rustfmt) = rustup_which("rustfmt", None) {
         return Ok(Resolved {
             rustfmt,
@@ -193,6 +196,7 @@ fn resolve_auto() -> Result<Resolved> {
             warnings: Vec::new(),
         });
     }
+
     if let Some(rustfmt) = on_path("rustfmt") {
         return Ok(Resolved {
             rustfmt,
@@ -214,6 +218,7 @@ fn resolve_named(toolchain: &str, install: InstallPolicy) -> Result<Resolved> {
                 warnings: Vec::new(),
             });
         }
+
         Rustup::Failed(err) => return Err(err),
         Rustup::Refused { details } => Some(details),
         Rustup::Absent => None,
@@ -228,6 +233,7 @@ fn resolve_named(toolchain: &str, install: InstallPolicy) -> Result<Resolved> {
                 warnings: Vec::new(),
             });
         }
+
         return Err(Error::RustfmtNotFound {
             toolchain: toolchain.to_string(),
             details,
@@ -289,6 +295,7 @@ fn rustup_which(bin: &str, toolchain: Option<&str>) -> Rustup {
     let mut cmd = Command::new("rustup");
 
     cmd.args(["which", bin]);
+
     if let Some(toolchain) = toolchain {
         cmd.args(["--toolchain", toolchain]);
     }
@@ -297,6 +304,7 @@ fn rustup_which(bin: &str, toolchain: Option<&str>) -> Rustup {
     let output = match cmd.stdin(Stdio::null()).output() {
         Ok(output) => output,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Rustup::Absent,
+
         Err(err) => {
             return Rustup::Failed(Error::CommandExecutionFailed {
                 command: described,
@@ -376,11 +384,13 @@ fn install_and_retry(
 
     match install {
         InstallPolicy::Never => return Ok(None),
+
         InstallPolicy::Ask => {
             if !confirm(toolchain, details, &rendered) {
                 return Ok(None);
             }
         }
+
         InstallPolicy::Always => {
             let mut err = io::stderr();
 
@@ -437,6 +447,7 @@ pub fn cargo_for_metadata(rustfmt: Option<&Path>, toolchain: &str) -> Option<Pat
 
     if let Some(rustfmt) = rustfmt {
         let sibling = rustfmt.with_file_name(name);
+
         if sibling.is_file() {
             return Some(sibling);
         }
@@ -546,6 +557,7 @@ mod tests {
                     assert_eq!(refused, name);
                     assert_eq!(found, fault);
                 }
+
                 other => panic!("{name:?} was not refused: {other:?}"),
             }
         }

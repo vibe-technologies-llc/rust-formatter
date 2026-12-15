@@ -42,8 +42,10 @@ pub fn comment_spans(src: &str) -> Vec<(usize, &str)> {
                 while i < bytes.len() && bytes[i] != b'\n' {
                     i += 1;
                 }
+
                 out.push((start, src[start + 1..i].trim_end_matches('\r')));
             }
+
             b'"' | b'\'' => i = skip_string(bytes, i),
             _ => i += 1,
         }
@@ -65,6 +67,7 @@ pub fn skip_string(bytes: &[u8], open: usize) -> usize {
                 i += 2;
                 continue;
             }
+
             if bytes[i..].starts_with(&[quote, quote, quote]) {
                 let mut end = i + 3;
 
@@ -72,10 +75,13 @@ pub fn skip_string(bytes: &[u8], open: usize) -> usize {
                 {
                     end += 1;
                 }
+
                 return end;
             }
+
             i += 1;
         }
+
         return bytes.len();
     }
 
@@ -86,12 +92,15 @@ pub fn skip_string(bytes: &[u8], open: usize) -> usize {
             i += 2;
             continue;
         }
+
         if bytes[i] == quote {
             return i + 1;
         }
+
         if bytes[i] == b'\n' {
             return i;
         }
+
         i += 1;
     }
     bytes.len()
@@ -125,9 +134,11 @@ impl Anchor {
     fn erase_indices(self) -> Self {
         match self {
             Self::Entry(path) => Self::Entry(erase_indices(path)),
+
             Self::Either(before, after) => {
                 Self::Either(erase_indices(before), erase_indices(after))
             }
+
             Self::Unanchored => Self::Unanchored,
         }
     }
@@ -256,7 +267,9 @@ fn augment(
         {
             continue;
         }
+
         seen[target] = true;
+
         if owner[target].is_none_or(|other| augment(other, expected, actual, owner, seen)) {
             owner[target] = Some(source);
             return true;
@@ -290,20 +303,25 @@ impl Landmarks {
     fn table(&mut self, table: &Table, path: &mut Path) {
         for (name, item) in table {
             path.push(Segment::Key(name.to_owned()));
+
             match item {
                 Item::None => {}
+
                 Item::Value(value) => {
                     self.mark(table.key(name).and_then(toml_edit::Key::span), path);
                     self.value(value, path);
                 }
+
                 Item::Table(child) => {
                     if child.is_dotted() {
                         self.mark(table.key(name).and_then(toml_edit::Key::span), path);
                     } else {
                         self.mark(child.span(), path);
                     }
+
                     self.table(child, path);
                 }
+
                 Item::ArrayOfTables(array) => {
                     for (index, child) in array.iter().enumerate() {
                         path.push(Segment::Index(index));
@@ -313,6 +331,7 @@ impl Landmarks {
                     }
                 }
             }
+
             path.pop();
         }
     }
@@ -341,10 +360,12 @@ impl Landmarks {
                 self.container(value.span(), path);
                 self.array(array, path);
             }
+
             Value::InlineTable(table) => {
                 self.container(value.span(), path);
                 self.inline_table(table, path);
             }
+
             _ => {}
         }
     }
@@ -379,6 +400,7 @@ impl Landmarks {
                 .filter(inside)
                 .filter(|mark| mark.span.end <= at && mark.span.end > line_start)
                 .max_by_key(|mark| (mark.span.end, std::cmp::Reverse(mark.path.len())));
+
             if let Some(mark) = on_line {
                 return Anchor::Entry(mark.path.clone());
             }
@@ -405,13 +427,17 @@ impl Landmarks {
             {
                 Anchor::Either(previous.path.clone(), mark.path.clone())
             }
+
             (Some(mark), Side::Output) => Anchor::Entry(mark.path.clone()),
+
             (Some(mark), Side::Reference) if !blank_line_between(src, at, mark.span.start) => {
                 Anchor::Entry(mark.path.clone())
             }
+
             (None, Side::Output) => {
                 Anchor::Entry(enclosing.map_or_else(Path::new, |container| container.path.clone()))
             }
+
             _ => Anchor::Unanchored,
         }
     }

@@ -499,6 +499,7 @@ impl RustfmtCapabilities {
             unstable_cli = false;
             printed = Self::dump(rustfmt, dump.path(), unstable_cli)?;
         }
+
         if !printed.success() {
             return Err(Error::ToolFailed {
                 command: "rustfmt --print-config default".to_string(),
@@ -773,6 +774,7 @@ pub fn run_format_plan(
     for note in preflight {
         announce(note, options, streams, &mut held);
     }
+
     if options.verbose && !options.quiet {
         report_resolution(options, rustfmt.as_ref(), streams);
     }
@@ -833,6 +835,7 @@ pub fn run_format_plan(
         if outcome.code != 0 {
             rust_code = outcome.code;
         }
+
         files += outcome.files;
         changed.extend(outcome.rust_changed);
         changed.extend(outcome.toml.changed);
@@ -930,6 +933,7 @@ fn version_warnings(
         match &record.outcome {
             Resolution::Pinned(to) => {
                 completed += 1;
+
                 if options.check || options.verbose {
                     out.push(format!(
                         "version: {}: {} \"{}\" completes to \"{to}\"",
@@ -942,6 +946,7 @@ fn version_warnings(
             // A failure is reported as an error of its own, with the details,
             // so neither it nor an unchanged requirement is counted here.
             Resolution::Unchanged | Resolution::Skipped(SkipReason::LookupFailed) => {}
+
             Resolution::Skipped(reason) => {
                 // A requirement that was already complete is the ordinary case
                 // and not something the run "left alone".
@@ -987,6 +992,7 @@ fn version_warnings(
     if !breakdown.is_empty() {
         let _ = write!(line, " ({breakdown})");
     }
+
     out.push(line);
     out
 }
@@ -1033,6 +1039,7 @@ fn preview_one_file(
             plan.workspaces.begin_stage();
             plan.workspaces.get(target, options, rustfmt, streams)?
         }
+
         None => None,
     };
 
@@ -1045,6 +1052,7 @@ fn preview_one_file(
 
     let content = match language {
         Kind::Toml => preview_toml(path, options, lookup, metadata, &mut findings, &mut records)?,
+
         Kind::Rust => {
             let owned;
             let rustfmt = if let Some(rustfmt) = rustfmt {
@@ -1131,6 +1139,7 @@ fn preview_toml(
         Some(lookup) => {
             format_toml_with_versions(&source.text, &options.toml_style, lookup, &context)
         }
+
         None => format_toml_output(&source.text, &options.toml_style),
     }
     .map_err(|err| Error::toml_parse(path, &source.text, &err))?;
@@ -1223,6 +1232,7 @@ fn preview_rust(
         if next == text {
             break;
         }
+
         text = next;
     }
     Ok(encode_source(&finish_rust(text, options), &source))
@@ -1318,8 +1328,10 @@ fn scoped_targets(
             if covered.contains(&root) {
                 continue;
             }
+
             covered.push(root);
         }
+
         resolved.push((target, metadata));
     }
     Ok(resolved)
@@ -1373,6 +1385,7 @@ fn run_one_target(
             }
             warmed
         }
+
         None => AHashMap::new(),
     };
 
@@ -1395,6 +1408,7 @@ fn run_one_target(
     let mut jobs: Vec<pool::Job<'_, WorkerState>> = Vec::new();
 
     enqueue_rust(&mut jobs, &plan, options, &cache, probe_path_attr);
+
     for path in &toml_files {
         jobs.push(Box::new(
             move |state: &mut WorkerState, control: &pool::Control| {
@@ -1414,8 +1428,10 @@ fn run_one_target(
                 match status {
                     TomlFileStatus::Clean => {}
                     TomlFileStatus::Changed(file) => state.toml.changed.push(file),
+
                     TomlFileStatus::Failed(err) => {
                         state.toml.errors.push(err);
+
                         if options.fail_fast {
                             control.stop();
                         }
@@ -1446,6 +1462,7 @@ fn run_one_target(
         if state.rust.code != 0 {
             rust.code = state.rust.code;
         }
+
         rust.changed.extend(state.rust.changed);
         rust.errors.extend(state.rust.errors);
         rust.warnings.extend(state.rust.warnings);
@@ -1483,10 +1500,12 @@ fn run_one_target(
                         .into_iter()
                         .map(|payload| Error::thread_panicked(&*payload)),
                 );
+
                 for state in extra_states {
                     if state.rust.code != 0 {
                         rust.code = state.rust.code;
                     }
+
                     rust.changed.extend(state.rust.changed);
                     rust.errors.extend(state.rust.errors);
                     rust.warnings.extend(state.rust.warnings);
@@ -1494,6 +1513,7 @@ fn run_one_target(
                     fresh.extend(state.fresh);
                 }
             }
+
             Ok(None) => {}
             Err(err) => errors.push(err),
         }
@@ -1638,9 +1658,11 @@ fn cache_root(target: &TargetKind) -> PathBuf {
         TargetKind::CargoProject { root_dir, .. } | TargetKind::LooseDirectory { root_dir, .. } => {
             root_dir.clone()
         }
+
         TargetKind::SingleFile(path) => path
             .parent()
             .map_or_else(|| PathBuf::from("."), Path::to_path_buf),
+
         TargetKind::FileList { .. } => {
             std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
         }
@@ -1677,6 +1699,7 @@ fn formatted_target(
                 workspace_root: canonicalize_path(&meta.workspace_root),
             }
         }
+
         _ => target.clone(),
     }
 }
@@ -1906,6 +1929,7 @@ fn enqueue_rust<'a>(
                 let known = split_cached(chunk, cache, key, probe_path_attr, &mut state.fresh);
 
                 state.saw_path_attr |= known.saw_path_attr;
+
                 if known.pending.is_empty() {
                     return;
                 }
@@ -1922,12 +1946,15 @@ fn enqueue_rust<'a>(
                         state.rust.errors.extend(part.errors);
                         state.rust.warnings.extend(part.warnings);
                         state.rust.alerts.extend(part.alerts);
+
                         if failed && options.fail_fast {
                             control.stop();
                         }
                     }
+
                     Err(err) => {
                         state.rust.errors.push(err);
+
                         if options.fail_fast {
                             control.stop();
                         }
@@ -1997,6 +2024,7 @@ fn split_cached(
             fresh.push(print);
             continue;
         }
+
         known.pending.push(path.clone());
         known.candidates.push((path.clone(), print));
     }
@@ -2138,6 +2166,7 @@ fn chunk_rust_files(
         lightest.0 += size;
         lightest.1.push(path);
     }
+
     loads.sort_by_key(|(load, _)| std::cmp::Reverse(*load));
 
     loads
@@ -2165,9 +2194,11 @@ fn split_to_budget(
             out.push(std::mem::take(&mut chunk));
             bytes = 0;
         }
+
         bytes += len;
         chunk.push(path);
     }
+
     if !chunk.is_empty() {
         out.push(chunk);
     }
@@ -2248,6 +2279,7 @@ fn path_attribute_modules(
             skip_children: false,
             newline_style: NewlineStyle::Auto,
         };
+
         for name in rustfmt_would_touch(&batch.files, options, rustfmt, args)? {
             // rustfmt names a `#[path]` module by the join, `..` and all, while
             // the walk produces canonical paths; without normalizing, a file
@@ -2266,9 +2298,11 @@ fn path_attribute_modules(
             if selector.filter_for(root)?.classify(&path).is_none() {
                 continue;
             }
+
             if !options.quiet && options.verbose {
                 let _ = streams.note_line(&format!("#[path] module: {}", path.display()));
             }
+
             found.push(path);
         }
     }
@@ -2294,9 +2328,11 @@ fn contains_slice(haystack: &[u8], needle: &[u8]) -> bool {
 
     while let Some(at) = haystack.iter().position(|byte| *byte == *first) {
         haystack = &haystack[at..];
+
         if haystack.starts_with(needle) {
             return true;
         }
+
         haystack = &haystack[1..];
     }
     false
@@ -2343,6 +2379,7 @@ impl<'a> EditionResolver<'a> {
                 if let Some(dir) = pkg.manifest_path.parent() {
                     by_package_dir.insert(canonicalize_path(dir), pkg.edition.clone());
                 }
+
                 for target in &pkg.targets {
                     if target.edition != pkg.edition {
                         by_src_path
@@ -2370,9 +2407,11 @@ impl<'a> EditionResolver<'a> {
         if let Some(explicit) = self.explicit {
             return Some(explicit.to_string());
         }
+
         if self.discovery.setting_for_file(file, "edition").is_some() {
             return None;
         }
+
         if let Some(edition) = self.by_src_path.get(file) {
             return Some(edition.clone());
         }
@@ -2564,6 +2603,7 @@ fn check_chunks(
     for chunk in files.chunks(RUSTFMT_CHUNK_SIZE) {
         let reported = match rustfmt_json(chunk, options, rustfmt, args) {
             Ok(reported) => reported,
+
             Err(err) => {
                 outcome.errors.push(err);
                 continue;
@@ -2587,6 +2627,7 @@ fn check_chunks(
         if args.newline_style == NewlineStyle::Auto && rust_pass(options).is_none() {
             continue;
         }
+
         for path in chunk {
             let path = simplify_path(path.clone());
 
@@ -2631,6 +2672,7 @@ fn check_chunks_by_text(
         let emitted =
             match emit_stdout_texts(chunk, &source_texts(&sources), options, rustfmt, args) {
                 Ok(emitted) => emitted,
+
                 Err(err) => {
                     outcome.errors.push(err);
                     continue;
@@ -2647,6 +2689,7 @@ fn check_chunks_by_text(
                 if is_unexplained(path, &emitted.errors) {
                     outcome.warnings.push(unconfirmed_warning(path));
                 }
+
                 outcome.unconfirmed.push(path.clone());
                 continue;
             };
@@ -2655,6 +2698,7 @@ fn check_chunks_by_text(
             });
             let after = match finished {
                 Ok(after) => after,
+
                 Err(err) => {
                     outcome.errors.push(err);
                     continue;
@@ -2671,6 +2715,7 @@ fn check_chunks_by_text(
                 .changed
                 .push(rust_check_outcome(&shown, source, &after, options));
         }
+
         outcome.errors.extend(emitted.errors);
     }
     outcome
@@ -2778,6 +2823,7 @@ fn emit_stdout_texts(
             emitted.absorb(pass);
             continue;
         }
+
         for path in group {
             emitted.absorb(rustfmt_stdout_pass(&[path], options, rustfmt, args)?);
         }
@@ -2897,8 +2943,10 @@ fn split_emit_stdout(stdout: &str, files: &[&Path]) -> Split {
             {
                 return Split::Ambiguous;
             }
+
             headers.push((index, line_start, colon + 3));
         }
+
         search = colon + 3;
     }
 
@@ -2964,9 +3012,11 @@ fn apply_mismatches(original: &str, mismatches: &[RustfmtJsonMismatch]) -> Strin
         for line in &lines[next..begin] {
             out.push_str(line);
         }
+
         out.push_str(&hunk.expected);
         next = end.max(next);
     }
+
     for line in &lines[next..] {
         out.push_str(line);
     }
@@ -2991,6 +3041,7 @@ fn write_chunks(
     for chunk in files.chunks(RUSTFMT_CHUNK_SIZE) {
         let part = match write_chunk(chunk, options, rustfmt, args) {
             Ok(part) => part,
+
             Err(err) => {
                 outcome.code = 1;
                 outcome.errors.push(err);
@@ -3001,12 +3052,14 @@ fn write_chunks(
         if part.code != 0 {
             outcome.code = part.code;
         }
+
         outcome.errors.extend(part.errors);
         outcome.warnings.extend(part.warnings);
         outcome.unconfirmed.extend(part.unconfirmed);
         outcome.unsettled.extend(part.unsettled);
         outcome.changed.extend(part.changed);
     }
+
     outcome
         .alerts
         .extend(outcome.unsettled.iter().map(|path| unsettled_alert(path)));
@@ -3048,6 +3101,7 @@ fn write_chunk(
             if is_unexplained(path, &outcome.errors) {
                 outcome.warnings.push(unconfirmed_warning(path));
             }
+
             outcome.unconfirmed.push(path.clone());
             continue;
         };
@@ -3097,6 +3151,7 @@ fn write_formatted_rust(
         for _ in 1..rustfmt_passes(options) {
             let next = match rustfmt_stdin(&text, options, rustfmt, args) {
                 Ok(next) => normalize_formatted_rust(&next),
+
                 Err(err) => {
                     later_pass_failure = Some(err);
                     break;
@@ -3107,9 +3162,11 @@ fn write_formatted_rust(
                 settled = true;
                 break;
             }
+
             text = next;
         }
     }
+
     if !settled && later_pass_failure.is_none() {
         outcome.unsettled.push(path.to_path_buf());
     }
@@ -3194,6 +3251,7 @@ fn rustfmt_json(
     if options.quiet {
         cmd.arg("--quiet");
     }
+
     cmd.args(["--emit", "json"]);
     push_rustfmt_args(&mut cmd, options, rustfmt, args);
     push_file_lines(&mut cmd, options, files);
@@ -3207,6 +3265,7 @@ fn rustfmt_json(
 
     let parsed = match decode_rustfmt_json(&stdout, output.code) {
         Ok(files) => files,
+
         Err(err) => {
             errors.push(err);
             Vec::new()
@@ -3222,6 +3281,7 @@ fn push_file_lines(cmd: &mut Command, options: &FormatterOptions, files: &[PathB
     if options.ranges.is_empty() {
         return;
     }
+
     cmd.arg("--file-lines").arg(file_lines_argument(
         files.iter().map(|path| path.display().to_string()),
         &options.ranges,
@@ -3274,6 +3334,7 @@ fn rustfmt_diagnostics(stderr: &str, code: i32) -> Vec<Error> {
             message.push('\n');
             message.push_str(line.trim_end());
         }
+
         errors.push(Error::RustfmtDiagnostic {
             path,
             line,
@@ -3299,6 +3360,7 @@ fn push_unattributed(buffer: &mut String, block: &str) {
     if !buffer.is_empty() {
         buffer.push('\n');
     }
+
     buffer.push_str(block.trim_end());
 }
 
@@ -3313,8 +3375,10 @@ fn diagnostic_blocks(stderr: &str) -> Vec<&str> {
         {
             blocks.push(&stderr[from..offset]);
         }
+
         offset += line.len();
     }
+
     match start {
         Some(from) => blocks.push(&stderr[from..]),
         None if !stderr.trim().is_empty() => blocks.push(stderr),
@@ -3450,6 +3514,7 @@ fn edition_from_manifest(manifest: &Path) -> Option<String> {
         let Ok(doc) = source.parse::<toml_edit::DocumentMut>() else {
             continue;
         };
+
         if let Some(edition) = doc
             .get("workspace")
             .and_then(|item| item.get("package"))
@@ -3478,6 +3543,7 @@ fn push_rustfmt_args(
     if rustfmt.unstable_cli() {
         cmd.arg("--unstable-features");
     }
+
     if let Some(path) = args.config_path {
         cmd.arg("--config-path").arg(path);
     }
@@ -3492,19 +3558,24 @@ fn push_rustfmt_args(
         if !config.is_empty() {
             config.push(',');
         }
+
         config.push_str("skip_children=true");
     }
+
     if args.skip_children && rustfmt.unstable_cli() {
         cmd.arg("--skip-children");
     }
+
     if !config.is_empty() {
         cmd.arg("--config").arg(config);
     }
+
     cmd.args(["--color", "never"]);
 
     if let Some(edition) = args.edition {
         cmd.arg("--edition").arg(edition);
     }
+
     if let Some(style_edition) = &options.style_edition {
         cmd.arg("--style-edition").arg(style_edition);
     }
@@ -3629,9 +3700,11 @@ fn cargo_metadata(cargo: &Path, manifest_path: &Path, offline: bool) -> Result<C
         let mut cmd = Command::new(cargo);
 
         cmd.args(["metadata", "--format-version", "1", "--no-deps", "--quiet"]);
+
         if offline {
             cmd.arg("--offline");
         }
+
         cmd.arg("--manifest-path").arg(manifest_path);
         cmd.stdin(Stdio::null()).output()
     };
@@ -3650,6 +3723,7 @@ fn cargo_metadata(cargo: &Path, manifest_path: &Path, offline: bool) -> Result<C
                 source: err,
             })?
         }
+
         _ => first,
     };
 
@@ -3727,20 +3801,24 @@ fn collect_for_run(
                 toml: within(scope, collected.toml),
             })
         }
+
         TargetKind::SingleFile(path) => {
             let mut collected = Collected::default();
 
             if wanted.rust() && is_rust_path(path) {
                 collected.rust.push(path.clone());
             }
+
             if wanted.toml() && is_toml_path(path) {
                 let root = path.parent().unwrap_or(Path::new("."));
+
                 if selector.filter_for(root)?.classify(path).is_some() {
                     collected.toml.push(path.clone());
                 }
             }
             Ok(collected)
         }
+
         TargetKind::LooseDirectory {
             files, toml_files, ..
         } => Ok(Collected {
@@ -3796,6 +3874,7 @@ fn collect_cargo_for_run(
             warnings,
         );
     }
+
     if options.all && scope.is_none() {
         return collect_workspace_fallback(manifest_path, selector, wanted, errors, warnings);
     }
@@ -3934,9 +4013,11 @@ fn prewarm_manifest_versions(
 fn workspace_context(target: &TargetKind, metadata: Option<&CargoMetadata>) -> ManifestContext {
     match (target, metadata) {
         (_, Some(meta)) => read_workspace_rust_version(&meta.workspace_root),
+
         (TargetKind::CargoProject { manifest_path, .. }, None) => {
             read_workspace_rust_version(&workspace_root(manifest_path))
         }
+
         (TargetKind::SingleFile(path), None) => workspace_context_from_path(path),
         _ => ManifestContext::default(),
     }
@@ -4031,8 +4112,10 @@ fn read_and_format_toml(
             file.read_to_end(bytes)
                 .map_err(|err| Error::io(path, err))?;
         }
+
         if cacheable {
             let print = cache::fingerprint(path, bytes, job.cache_key);
+
             if job.cache.contains(print) {
                 fresh.push(print);
                 return Ok(TomlFileStatus::Clean);
@@ -4046,10 +4129,12 @@ fn read_and_format_toml(
         Some(lookup) => {
             format_toml_with_versions(&source.text, &options.toml_style, lookup, job.context)
         }
+
         None => format_toml_output(&source.text, &options.toml_style),
     };
     let formatted = match formatted {
         Ok(formatted) => formatted,
+
         Err(err) => {
             return Ok(TomlFileStatus::Failed(Error::toml_parse(
                 path,
@@ -4092,6 +4177,7 @@ fn read_and_format_toml(
         if cacheable && quiet {
             fresh.push(cache::fingerprint(path, bytes, job.cache_key));
         }
+
         return Ok(TomlFileStatus::Clean);
     }
 
@@ -4110,6 +4196,7 @@ fn read_and_format_toml(
     let encoded = encode_toml_source(&formatted, &source, &options.toml_style);
 
     rewrite_unless_changed(path, bytes, &encoded)?;
+
     if cacheable && quiet {
         fresh.push(cache::fingerprint(path, &encoded, job.cache_key));
     }
@@ -4175,6 +4262,7 @@ fn normalize_source_newlines(text: &str) -> std::borrow::Cow<'_, str> {
         rest = &rest[cr + 1..];
         rest = rest.strip_prefix('\n').unwrap_or(rest);
     }
+
     out.push_str(rest);
     std::borrow::Cow::Owned(out)
 }
@@ -4255,6 +4343,7 @@ pub(crate) fn encode_toml_source(
         if normalize_source_newlines(frozen) != formatted[placed.clone()] {
             continue;
         }
+
         body.push_str(&encode_newlines(
             &formatted[cursor..placed.start],
             source.crlf,
@@ -4262,6 +4351,7 @@ pub(crate) fn encode_toml_source(
         body.push_str(frozen);
         cursor = placed.end;
     }
+
     body.push_str(&encode_newlines(&formatted[cursor..], source.crlf));
     with_bom(&body, source.bom)
 }
@@ -4288,6 +4378,7 @@ fn write_file(path: &Path, contents: &[u8], original: Option<&[u8]>) -> Result<(
     if link_count(&meta) > 1 {
         return write_in_place(path, file, contents, original);
     }
+
     drop(file);
     replace_by_rename(path, &dest, Some(meta.permissions()), contents, original)
 }
@@ -4329,11 +4420,13 @@ fn write_in_place(
         let mut current = Vec::with_capacity(original.len());
 
         file.read_to_end(&mut current).map_err(io_error)?;
+
         if current != original {
             return Err(Error::ChangedDuringRun {
                 path: path.to_path_buf(),
             });
         }
+
         file.rewind().map_err(io_error)?;
     }
 
@@ -4364,6 +4457,7 @@ fn replace_by_rename(
     tmp.as_file()
         .sync_data()
         .map_err(|err| Error::io(tmp.path(), err))?;
+
     if let Some(permissions) = permissions {
         tmp.as_file()
             .set_permissions(permissions)
@@ -4372,9 +4466,11 @@ fn replace_by_rename(
                 source,
             })?;
     }
+
     if let Some(original) = original {
         unchanged_since(path, dest, original)?;
     }
+
     tmp.persist(dest)
         .map_err(|err| Error::io(dest, err.error))?;
     Ok(())
@@ -4423,6 +4519,7 @@ pub fn stdin_edition(named: Option<&Path>, options: &FormatterOptions) -> Option
     if discovery.setting_for_file(&probe, "edition").is_some() {
         return None;
     }
+
     if let Some(edition) = edition_for_path(&probe) {
         return Some(edition);
     }
@@ -4461,12 +4558,14 @@ fn reconcile_with_rustfmt(
                     version: capabilities.version().to_string(),
                 });
             }
+
             notes.push(format!(
                 "warning: {} has no option `{key}`; ignoring the request to unset it",
                 capabilities.version()
             ));
         }
     }
+
     for key in options.unset_misses.clone() {
         notes.push(format!(
             "warning: --unset-config {key} had nothing to drop; this run never set it"
@@ -4492,6 +4591,7 @@ fn reconcile_with_rustfmt(
                 version: capabilities.version().to_string(),
             });
         }
+
         notes.push(format!(
             "warning: {} has no option `{key}`; formatting without it",
             capabilities.version()
@@ -4516,6 +4616,7 @@ fn report_resolution(options: &FormatterOptions, rustfmt: Option<&Rustfmt>, stre
     if let Some(found) = rustfmt {
         let _ = streams.note_line(&format!("version: {}", found.capabilities().version()));
     }
+
     if !options.config_sources.is_empty() {
         let _ = streams.note_line(&format!(
             "settings from: {}",
@@ -4551,6 +4652,7 @@ fn report_resolution(options: &FormatterOptions, rustfmt: Option<&Rustfmt>, stre
     if let Some(style_edition) = &options.style_edition {
         let _ = streams.note_line(&format!("style edition: {style_edition}"));
     }
+
     if !options.ranges.is_empty() {
         let ranges: Vec<String> = options
             .ranges
@@ -4662,6 +4764,7 @@ impl MetadataCache {
             self.cargo_resolved = true;
             self.cargo =
                 toolchain::cargo_for_metadata(rustfmt.map(Rustfmt::path), &options.toolchain);
+
             if self.cargo.is_none() {
                 announce(
                     CARGO_NOT_FOUND.to_string(),
@@ -4712,6 +4815,7 @@ pub(crate) fn bind_workspaces(plan: &mut Plan, options: &FormatterOptions) {
     let streams = Streams::discard();
 
     plan.workspaces.begin_stage();
+
     for target in &mut plan.targets {
         let Ok(metadata) = plan.workspaces.get(target, options, None, &streams) else {
             continue;
@@ -4745,6 +4849,7 @@ fn load_metadata(
     if let Some(meta) = &result {
         cache.loaded.push(Arc::clone(meta));
     }
+
     cache
         .by_manifest
         .insert(canonicalize_path(manifest), result.clone());
@@ -4767,6 +4872,7 @@ pub fn print_config(options: &FormatterOptions, probe: Option<&Path>) -> Result<
     let scratch;
     let probe_path = match probe {
         Some(path) if is_rust_path(path) => path.to_path_buf(),
+
         _ => {
             scratch = NamedTempFile::with_suffix(".rs")
                 .map_err(|err| Error::io("<print-config>", err))?;
@@ -4912,6 +5018,7 @@ pub fn format_stdin(
         if next == current {
             break;
         }
+
         current = next;
     }
     Ok(StdinOutput {
@@ -4948,6 +5055,7 @@ fn rustfmt_stdin(
 
     cmd.args(["--emit", "stdout"]);
     push_rustfmt_args(&mut cmd, options, rustfmt, args);
+
     if !options.ranges.is_empty() {
         cmd.arg("--file-lines").arg(file_lines_argument(
             std::iter::once(STDIN_NAME.to_string()),
@@ -5274,6 +5382,7 @@ version = "0.1.0"
                 String::from_utf8_lossy(line)
             );
         }
+
         for line in no {
             assert!(
                 !opens_path_attribute(line),
@@ -5553,12 +5662,14 @@ version = "0.1.0"
         let path = temp.path().join("file.toml");
 
         fs::write(&path, "old\n").unwrap();
+
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
 
             fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
         }
+
         atomic_write(&path, b"new\n").unwrap();
 
         assert_eq!(fs::read(&path).unwrap(), b"new\n");
@@ -5690,6 +5801,7 @@ error[E0670]: `async fn` is not permitted in Rust 2015
                 assert!(message.contains("expected expression"), "{message}");
                 assert!(!message.contains("-->"), "the location is structural now");
             }
+
             other => panic!("expected a per-file diagnostic, got {other:?}"),
         }
         match &errors[1] {
@@ -5697,6 +5809,7 @@ error[E0670]: `async fn` is not permitted in Rust 2015
                 assert_eq!(path, Path::new("/tmp/b.rs"));
                 assert_eq!(*line, 1);
             }
+
             other => panic!("expected a per-file diagnostic, got {other:?}"),
         }
     }

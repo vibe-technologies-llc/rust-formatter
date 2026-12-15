@@ -74,6 +74,7 @@ fn a_completion_script_describes_this_cli() {
 #[test]
 fn completions_out_dir_uses_the_conventional_name() {
     let dir = tempdir().unwrap();
+
     for (shell, name) in SHELLS {
         formatter()
             .args(["completions", shell, "--out-dir"])
@@ -168,6 +169,7 @@ fn a_directory_named_completions_is_reached_through_a_prefix() {
 #[test]
 fn help_lists_the_commands() {
     let help = stdout(&formatter().arg("--help").assert().success());
+
     for expected in ["Commands:", "completions", "man", "hook"] {
         assert!(help.contains(expected), "{expected} missing from:\n{help}");
     }

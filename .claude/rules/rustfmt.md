@@ -124,7 +124,12 @@ bytes stay identical.
   attributes shortest first.
 - Paragraphs: a blank line between groups of different kinds (bindings, assertions, other
   statements, items). A `let mut` subject is its own group; a binding that combines two or more
-  bindings of its group starts a new one; a tail expression stays attached. Blank-line runs collapse
+  bindings of its group starts a new one. A multi-line `if`/`match`/`for`/`while`/`loop`/block
+  statement is `Kind::Control`, its own group even next to another one. A tail expression stays
+  attached only when it can be the block's value (`yields_value`): a trailing `for`, `while` or
+  `if` without `else` is spaced as a statement. Two adjacent match arms are split when either has
+  a multi-line `{ ... }` or `unsafe { ... }` body (`plan_arms`, reached from `visit_expr` since
+  `guarded!` owns `visit_expr_match`); expression arms stay together. Blank-line runs collapse
   everywhere except inside literals, comments and skipped code.
 - `#[rustfmt::skip]` code (`skip.rs`) is never touched, and when the pass cannot be sure it leaves
   the code alone. The output must stay a rustfmt fixed point.

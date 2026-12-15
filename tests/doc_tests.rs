@@ -71,9 +71,11 @@ fn toml_blocks(file: &Path) -> Vec<Block> {
             if line.trim_start().starts_with("```") {
                 break;
             }
+
             body.push_str(line.get(indent..).unwrap_or(line.trim_start()));
             body.push('\n');
         }
+
         if info.split_whitespace().next() == Some("toml") {
             blocks.push(Block {
                 file: file.to_owned(),
@@ -202,18 +204,23 @@ fn check_fixed_point_parts(body: &str, flags: &str) -> Result<(), String> {
             if !current.trim().is_empty() {
                 parts.push(std::mem::take(&mut current));
             }
+
             current.clear();
             continue;
         }
+
         current.push_str(line);
         current.push('\n');
     }
+
     if !current.trim().is_empty() {
         parts.push(current);
     }
+
     if parts.len() < 2 {
         return Err("a fixed-point-parts block with one part should be fixed-point".to_owned());
     }
+
     for part in parts {
         check_fixed_point(&part, flags)?;
     }
@@ -252,9 +259,11 @@ fn every_toml_example_is_annotated() {
         for block in toml_blocks(&file) {
             match block.annotation() {
                 None => missing.push(format!("{}: no rf: annotation", block.at())),
+
                 Some(("skip", "")) => {
                     missing.push(format!("{}: rf:skip needs a reason", block.at()));
                 }
+
                 Some((kind, _))
                     if !matches!(
                         kind,
@@ -268,6 +277,7 @@ fn every_toml_example_is_annotated() {
                 {
                     missing.push(format!("{}: unknown annotation rf:{kind}", block.at()));
                 }
+
                 Some(_) => {}
             }
         }
@@ -288,6 +298,7 @@ fn every_annotated_toml_example_is_what_the_formatter_writes() {
 
     for file in documents() {
         let blocks = toml_blocks(&file);
+
         for (index, block) in blocks.iter().enumerate() {
             let Some((kind, args)) = block.annotation() else {
                 continue;
@@ -300,12 +311,14 @@ fn every_annotated_toml_example_is_what_the_formatter_writes() {
                     Some(after) if after.annotation().map(|(kind, _)| kind) == Some("after") => {
                         check_pair(&block.body, &after.body, args)
                     }
+
                     _ => Err("rf:before must be followed by an rf:after block".to_owned()),
                 },
                 _ => continue,
             };
 
             executed += 1;
+
             if let Err(detail) = result {
                 failures.push(format!("{}\n{detail}", block.at()));
             }

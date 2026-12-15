@@ -25,6 +25,7 @@ pub(crate) fn scan_line(content: &str, mut mode: Mode) -> (Option<usize>, Option
                     mode = Mode::Code;
                     index = end;
                 }
+
                 None => return (equals, None, mode),
             },
             Mode::MultiLiteral => match closing_run(bytes, index, b'\'', false) {
@@ -32,14 +33,17 @@ pub(crate) fn scan_line(content: &str, mut mode: Mode) -> (Option<usize>, Option
                     mode = Mode::Code;
                     index = end;
                 }
+
                 None => return (equals, None, mode),
             },
             Mode::Code => match bytes[index] {
                 b'#' => return (equals, Some(index), mode),
+
                 b'=' => {
                     equals = equals.or(Some(index));
                     index += 1;
                 }
+
                 quote @ (b'"' | b'\'') => {
                     let escapes = quote == b'"';
                     if bytes[index..].starts_with(&[quote; 3]) {
@@ -53,6 +57,7 @@ pub(crate) fn scan_line(content: &str, mut mode: Mode) -> (Option<usize>, Option
                         index = single_line_string(bytes, index + 1, quote, escapes);
                     }
                 }
+
                 _ => index += 1,
             },
         }
@@ -70,6 +75,7 @@ fn closing_run(bytes: &[u8], from: usize, quote: u8, escapes: bool) -> Option<us
             index += 2;
             continue;
         }
+
         if bytes[index] != quote {
             index += 1;
             continue;
@@ -80,6 +86,7 @@ fn closing_run(bytes: &[u8], from: usize, quote: u8, escapes: bool) -> Option<us
         if run >= 3 {
             return Some(index + run);
         }
+
         index += run;
     }
     None
@@ -95,9 +102,11 @@ pub(crate) fn single_line_string(bytes: &[u8], from: usize, quote: u8, escapes: 
             index += 2;
             continue;
         }
+
         if bytes[index] == quote {
             return index + 1;
         }
+
         index += 1;
     }
     bytes.len()

@@ -25,6 +25,7 @@ pub(crate) fn align<'a>(text: &'a str, style: &TomlStyle) -> Cow<'a, str> {
     if style.align_entries {
         current = pad(&current, tab, Column::Equals, style.directives).map_or(current, Cow::Owned);
     }
+
     if style.align_comments {
         current = pad(&current, tab, Column::Comment, style.directives).map_or(current, Cow::Owned);
     }
@@ -61,6 +62,7 @@ impl Line<'_> {
                 let at = self.equals?;
                 is_key_path(&self.content[..at]).then_some(at)
             }
+
             Column::Comment => {
                 let at = self.comment?;
                 (!self.content[..at].trim().is_empty()).then_some(at)
@@ -107,9 +109,11 @@ fn pad(text: &str, tab: usize, column: Column, directives: bool) -> Option<Strin
         if group.is_empty() {
             indent = leading_width(head, tab);
         }
+
         widest = widest.max(toml_width::width(head, tab));
         group.push(index);
     }
+
     flush(&group, widest, &mut targets);
 
     if targets.iter().all(Option::is_none) {
@@ -127,9 +131,11 @@ fn pad(text: &str, tab: usize, column: Column, directives: bool) -> Option<Strin
         let head = line.content[..at].trim_end();
 
         out.push_str(head);
+
         for _ in 0..=target - toml_width::width(head, tab) {
             out.push(' ');
         }
+
         out.push_str(&line.content[at..]);
         out.push_str(&line.raw[line.content.len()..]);
     }
@@ -142,6 +148,7 @@ fn flush(group: &[usize], widest: usize, targets: &mut [Option<usize>]) {
     if group.len() < 2 {
         return;
     }
+
     for &index in group {
         targets[index] = Some(widest);
     }
@@ -202,10 +209,12 @@ fn is_key_path(text: &str) -> bool {
         };
 
         rest = rest[end..].trim_start();
+
         match rest.strip_prefix('.') {
             Some(tail) => rest = tail.trim_start(),
             None => return rest.is_empty(),
         }
+
         if rest.is_empty() {
             return false;
         }

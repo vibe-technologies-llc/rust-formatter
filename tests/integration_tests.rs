@@ -1889,6 +1889,7 @@ fn toml_only_honours_the_same_workspace_scope_as_a_full_run() {
         "[workspace]\nmembers = [\"member\"]\nexclude = [\"excluded\"]\nresolver = \"2\"\n",
     )
     .unwrap();
+
     for name in ["member", "excluded"] {
         let dir = root.join(name);
 
@@ -2282,6 +2283,7 @@ fn a_failed_write_still_formats_and_reports_the_rest_of_the_chunk() {
         for path in [&before, &locked, &after] {
             fs::write(path, "fn  x(){}\n").unwrap();
         }
+
         fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o555)).unwrap();
 
         let _guard = Restore(locked_dir.clone());

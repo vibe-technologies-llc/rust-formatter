@@ -26,6 +26,7 @@ fn write(path: &Path, body: &str) -> PathBuf {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).unwrap();
     }
+
     fs::write(path, body).unwrap();
     path.to_path_buf()
 }

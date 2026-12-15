@@ -70,6 +70,7 @@ where
                         let Some(item) = items.get(index) else {
                             return out;
                         };
+
                         if let Some(result) = body(item) {
                             out.push(result);
                         }
@@ -96,6 +97,7 @@ pub fn flat_copy(files: &[PathBuf], dir: &std::path::Path) -> Vec<(PathBuf, Path
 
     for (index, source) in files.iter().enumerate() {
         let dest = dir.join(format!("{index:06}.toml"));
+
         if std::fs::copy(source, &dest).is_ok() {
             mapping.push((source.clone(), dest));
         }

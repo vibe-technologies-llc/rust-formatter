@@ -164,6 +164,7 @@ impl RustfmtConfig {
                     entry: entry.to_owned(),
                 });
             }
+
             self.set(key.to_owned(), value.trim().to_owned());
         }
         Ok(self)
@@ -185,6 +186,7 @@ impl RustfmtConfig {
             if !out.is_empty() {
                 out.push(',');
             }
+
             out.push_str(key);
             out.push('=');
             out.push_str(value);
@@ -245,10 +247,12 @@ fn split_entries(text: &str) -> Vec<&str> {
                 '"' | '\'' => quote = Some(ch),
                 '[' | '{' => depth += 1,
                 ']' | '}' => depth = depth.saturating_sub(1),
+
                 ',' if depth == 0 => {
                     entries.push(&text[start..index]);
                     start = index + ch.len_utf8();
                 }
+
                 _ => {}
             },
         }

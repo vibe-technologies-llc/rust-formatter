@@ -168,6 +168,7 @@ pub fn base_dir(env: EnvLookup<'_>) -> Option<PathBuf> {
             .map(PathBuf::from)
             .map(|dir| dir.join("rust-formatter").join("cache"));
     }
+
     if cfg!(target_os = "macos") {
         return home_dir(env).map(|home| home.join("Library/Caches/rust-formatter"));
     }
@@ -220,6 +221,7 @@ fn write(file: &Path, entries: &[Entry]) {
     let mut bytes = Vec::with_capacity(MAGIC.len() + entries.len() * RECORD);
 
     bytes.extend_from_slice(MAGIC);
+
     for entry in entries {
         bytes.extend_from_slice(&entry.print.path.to_le_bytes());
         bytes.extend_from_slice(&entry.print.content.to_le_bytes());

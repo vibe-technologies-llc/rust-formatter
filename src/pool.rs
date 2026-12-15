@@ -69,6 +69,7 @@ pub fn run<S: Send>(
                     states.push(state);
                     panics.extend(caught);
                 }
+
                 Err(payload) => panics.push(payload),
             }
         }
@@ -153,6 +154,7 @@ mod tests {
                 let ran = &ran;
                 Box::new(move |(): &mut (), control: &Control| {
                     ran.fetch_add(1, Ordering::SeqCst);
+
                     if index == 0 {
                         control.stop();
                     }
