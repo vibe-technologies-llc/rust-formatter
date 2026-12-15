@@ -1,6 +1,6 @@
 pkgname=rust-formatter-git
 _name=rust-formatter
-pkgver=0.1.0.r0.g0000000
+pkgver=0.1.0.r113.g2158a4a
 pkgrel=1
 pkgdesc='Format Rust and TOML without rustfmt.toml or toolchain changes'
 arch=(x86_64 aarch64)
