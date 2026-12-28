@@ -1132,6 +1132,8 @@ fn test_check_fails_on_unreadable_subdirectory() {
         }
     }
 
+    needs_nightly!();
+
     let temp = tempdir().unwrap();
 
     fs::write(temp.path().join("keep.rs"), "fn main() {}\n").unwrap();
