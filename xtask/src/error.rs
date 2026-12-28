@@ -23,6 +23,8 @@ pub enum Error {
     },
     #[error("cargo built no `{name}` binary")]
     BinaryMissing { name: String },
+    #[error("CARGO is not set; run this through `cargo xtask`")]
+    CargoUnknown,
     #[error("cargo built no test binaries")]
     NoTestBinaries,
     #[error("{}: {source}", path.display())]

@@ -11,6 +11,8 @@ use crate::{
 
 const REQUIRE_SWITCH: &str = "RUST_FORMATTER_REQUIRE_TOOLCHAINS";
 const FAILING_TOOLS: [&str; 2] = ["rustup", "rustfmt"];
+const CARGO: &str = "cargo";
+const RUNNING_CARGO: &str = "CARGO";
 const SYSTEM_PATH: [&str; 2] = ["/usr/bin", "/bin"];
 const TEST_THREADS: &str = "8";
 const FAILURES_HEADING: &str = "failures:";
@@ -53,6 +55,8 @@ pub fn run() -> Result<ExitCode> {
     for tool in FAILING_TOOLS {
         write_failing_tool(&shim.path().join(tool))?;
     }
+
+    link_tool(&running_cargo()?, &shim.path().join(CARGO))?;
 
     let search_path = env::join_paths(
         std::iter::once(shim.path().to_owned()).chain(SYSTEM_PATH.map(PathBuf::from)),
@@ -109,6 +113,22 @@ pub fn run() -> Result<ExitCode> {
         tests.len()
     );
     Ok(ExitCode::SUCCESS)
+}
+
+fn running_cargo() -> Result<PathBuf> {
+    env::var_os(RUNNING_CARGO)
+        .map(PathBuf::from)
+        .ok_or(Error::CargoUnknown)
+}
+
+#[cfg(unix)]
+fn link_tool(tool: &Path, link: &Path) -> Result<()> {
+    std::os::unix::fs::symlink(tool, link).map_err(Error::io(link))
+}
+
+#[cfg(not(unix))]
+fn link_tool(_: &Path, _: &Path) -> Result<()> {
+    Err(Error::NotUnix)
 }
 
 #[cfg(unix)]

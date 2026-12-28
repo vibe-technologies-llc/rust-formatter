@@ -16,7 +16,8 @@ paths:
   ...)]`). Rust-driving tests start with `needs_nightly!()` or `needs_stable!()` (import both the
   macro and `nightly_available`/`stable_available`), which prints `SKIP:` and returns when rustup
   has no such rustfmt. `cargo xtask no-toolchain` proves every binary skips rather than fails
-  without one.
+  without one. It hides `rustup` and `rustfmt` only: the running `cargo` is linked into its shim
+  directory, so the result does not depend on a system-wide cargo in `/usr/bin`.
 - `RUST_FORMATTER_REQUIRE_TOOLCHAINS=1` (or `true`) turns every skip into a panic: an unavailable
   rustfmt in `nightly_available`/`stable_available`, and every `toolchain::skip(reason)` (no git, a
   Cargo project above `$TMPDIR`, no filesystem watcher, permissions not enforced). The `Justfile`
