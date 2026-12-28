@@ -16,6 +16,8 @@ workspace member `xtask/`, and `fuzz/` as its own separate workspace. Edition 20
 ## Commands
 
 `just all` is what has to pass before a change goes in. It needs `just` and `cargo-nextest`.
+`.github/workflows/ci.yml` runs it on every push to `master` and every pull request, followed by
+`just test-no-toolchain`, and lints `fuzz/` in a second job. Its actions are pinned to commit SHAs.
 
 | Task | Command |
 | --- | --- |
